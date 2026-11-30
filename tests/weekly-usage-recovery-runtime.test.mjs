@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mergeRecoveredWeeklyReport } from "../lib/weekly-usage-recovery.mjs";
 import {
   createWeeklyUsageRecoveryJob,
   isWeeklyUsageRecoveryRuntimeEnabled,
@@ -141,4 +142,21 @@ test("service recovery preserves PMB review failures instead of treating them as
     }),
     (error) => error.status === 409 && error.code === "PMB_WEEKLY_USAGE_REVIEW_REQUIRED",
   );
+});
+
+test("a hidden report-only copy does not block usage recovery for the active tap", () => {
+  const active = { id: "39-coming-soon", tapNumber: 39, plu: 11111, name: "Coming Soon!", displayUnit: "kegs", kegOz: 1984, history: [] };
+  const archived = {
+    ...active, id: "pmb-report-39-11111-coming-soon-", hidden: true, reportOnly: true,
+    history: [{ label: "11/16/26 - 11/22/26", value: 1, source: "PMB" }],
+  };
+  const report = {
+    startDate: "2026-11-23", endDate: "2026-11-29", label: "11/23/26 - 11/29/26",
+    items: [{ tapNumber: 39, plu: 11111, name: "Coming Soon!", volumeOz: 19.84 }],
+  };
+  const result = mergeRecoveredWeeklyReport({ activeItems: [active], archivedItems: [archived] }, report);
+  assert.equal(result.activeItems[0].history[0].value, 0.01);
+  assert.deepEqual(result.archivedItems, [archived]);
+  assert.throws(() => mergeRecoveredWeeklyReport({ activeItems: [active, { ...active, id: "duplicate" }] }, report),
+    /duplicate identities for tap 39/);
 });

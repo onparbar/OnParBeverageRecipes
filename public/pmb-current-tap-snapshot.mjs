@@ -69,3 +69,31 @@ export function selectPmbCurrentTapSnapshot({
     issue: candidateResult.issue,
   };
 }
+
+export function getLastKnownPmbTapAssignment(tapNumber, snapshots, weeklyUsageItems = []) {
+  const tap = positiveInteger(tapNumber);
+  if (!tap) return null;
+
+  let latest = null;
+  for (const snapshot of snapshots) {
+    const time = Date.parse(snapshot?.updatedAt);
+    if (!Number.isFinite(time) || (latest && time <= latest.time)) continue;
+    if (!Array.isArray(snapshot.items)) continue;
+    const matches = snapshot.items.filter((item) => positiveInteger(item?.tapNumber) === tap);
+    if (matches.length !== 1) continue;
+    const item = matches[0];
+    const productName = String(item.name || item.tapProduct || "").trim();
+    if (!productName) continue;
+    latest = {
+      time,
+      assignment: { productName, internalProductId: positiveInteger(item.plu) || null, updatedAt: snapshot.updatedAt },
+    };
+  }
+  if (latest) return latest.assignment;
+
+  const matches = weeklyUsageItems.filter((item) => positiveInteger(item.tapNumber) === tap
+    && positiveInteger(item.plu) && !item.hidden && !item.reportOnly && !item.tapAssignmentUnknown);
+  const item = matches.length === 1 ? matches[0] : null;
+  const productName = String(item?.name || "").trim();
+  return productName ? { productName, internalProductId: positiveInteger(item.plu) } : null;
+}

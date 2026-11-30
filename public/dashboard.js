@@ -204,7 +204,7 @@ import {
   getLiquorCabinetWeeklyBottleNeeds,
   netLiquorTapRecommendations,
 } from "./liquor-cabinet-netting.mjs";
-import { selectPmbCurrentTapSnapshot } from "./pmb-current-tap-snapshot.mjs";
+import { getLastKnownPmbTapAssignment, selectPmbCurrentTapSnapshot } from "./pmb-current-tap-snapshot.mjs";
 import { applyMappedInventoryPackageRule } from "./inventory-product-rules.mjs";
 import {
   getProductPriceAliases,
@@ -1015,6 +1015,7 @@ let vendorSyncScope = "all";
 let vendorSyncMessage = "Prices sync automatically.";
 let vendorSyncRunning = false;
 let pmbCurrentTapSnapshot = loadPmbCurrentTapSnapshot();
+let sharedPmbTapSnapshot = null;
 let kegLiveLevels = new Map();
 let kegSyncMessage = "Refresh keg levels to pull current percentages from Pour My Beer.";
 let kegSyncLoading = false;
@@ -1208,6 +1209,7 @@ async function init() {
     }),
     loadSharedWeeklyUsageState(),
     loadParAgentState(),
+    loadSharedPmbTapSnapshot(),
     loadWeeklyOrderTracking(),
     loadDashboardStaffPrepPlan(),
     loadDashboardActivity(),
@@ -11215,6 +11217,13 @@ function renderKegWallBlock(wallName, items, { attentionOnly = false, hideHeader
 function getKegCanonicalResolution(item, liveRow = null) {
   const replacement = tapReplacementOverrides[getKegItemKey(item)];
   const livePrice = getLiveTapPriceForKegWallItem(item, item?.brand);
+  const savedAssignment = !liveRow && !(livePrice && liveTapPricingUpdatedAt)
+    ? getLastKnownPmbTapAssignment(
+        item?.tapNumber,
+        [pmbCurrentTapSnapshot, sharedPmbTapSnapshot],
+        weeklyUsageSharedBaseline?.activeItems,
+      )
+    : null;
   return resolveCanonicalTap({
     physicalTapId: getKegItemKey(item),
     wall: item?.wall,
@@ -11249,15 +11258,11 @@ function getKegCanonicalResolution(item, liveRow = null) {
           level: liveRow.fillLevelPercent,
         }
       : null,
-    configured: {
-      productName: item?.brand,
-      internalProductId: item?.id,
-      category: item?.type,
-    },
+    configured: savedAssignment && { ...savedAssignment, category: item?.type },
   });
 }
 
-function getKegDisplayBrand(item, liveRow = null) {
+function getKegDisplayBrand(item, liveRow = getKegLiveRow(item)) {
   return getCanonicalTapDisplayName(getKegCanonicalResolution(item, liveRow));
 }
 
@@ -13586,10 +13591,14 @@ async function runKegLevelSyncAttempt() {
       throw new Error(result?.error || "Could not load keg levels.");
     }
 
+    const expectedTapNumbers = kegWallItems.map((item) => item.tapNumber);
+    const newerSavedSnapshot = result.stale && Date.parse(pmbCurrentTapSnapshot?.updatedAt) > Date.parse(result.updatedAt)
+      ? selectPmbCurrentTapSnapshot({ candidate: pmbCurrentTapSnapshot, expectedTapNumbers }).snapshot
+      : null;
     const selection = selectPmbCurrentTapSnapshot({
-      candidate: result,
+      candidate: newerSavedSnapshot || result,
       fallback: pmbCurrentTapSnapshot,
-      expectedTapNumbers: kegWallItems.map((item) => item.tapNumber),
+      expectedTapNumbers,
     });
     if (selection.source !== "candidate") {
       if (selection.snapshot) applyPmbCurrentTapSnapshot(selection.snapshot);
@@ -21394,6 +21403,26 @@ function loadPmbCurrentTapSnapshot() {
     return snapshot && typeof snapshot === "object" ? snapshot : null;
   } catch {
     return null;
+  }
+}
+
+async function loadSharedPmbTapSnapshot() {
+  try {
+    const response = await fetch("/api/staff-tap-sheets", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(6_000),
+    });
+    if (!response.ok) return;
+    const data = await response.json();
+    if (!data?.available || !Array.isArray(data.walls)) return;
+    sharedPmbTapSnapshot = {
+      updatedAt: data.updatedAt,
+      items: data.walls.flatMap((wall) => wall.items).filter((item) =>
+        item?.source === "pmb_snapshot" && item.confidence === "verified"
+      ).map((item) => ({ tapNumber: item.tapNumber, name: item.product })),
+    };
+  } catch {
+    // The browser snapshot and saved Weekly Usage can still supply tap names.
   }
 }
 
