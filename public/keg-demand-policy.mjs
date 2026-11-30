@@ -13,6 +13,15 @@ export function getKegReservePolicy({ kind = "beer", wall = "", productName = ""
     : { reserveKegs: MINIMUM_KEG_CUSHION, reserveReason: "0.25 keg (25% of a full keg)" };
 }
 
+export function getCocktailPrepTargetStock(tap) {
+  const rawPeak = tap.peakWeeklyKegs;
+  const peak = rawPeak == null || String(rawPeak).trim() === "" ? NaN : Number(rawPeak);
+  // Older snapshots recorded average usage only.
+  const usage = Number.isFinite(peak) && peak >= 0 ? peak : Number(tap.avgWeeklyKegs);
+  const { reserveKegs } = getKegReservePolicy({ kind: "cocktail", wall: tap.wall, productName: tap.name });
+  return usage + reserveKegs;
+}
+
 export function getEightWeekPeakUsage(item = {}, now = new Date(), fullOunces = 0, policy = {}) {
   const history = (item.history || []).map((entry) => {
     const exact = entry.volumeOz;

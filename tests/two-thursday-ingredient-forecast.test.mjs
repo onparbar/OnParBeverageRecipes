@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildRollingCocktailIngredientOrders } from "../public/rolling-cocktail-ingredients.mjs";
+import { buildProofPrepOrderContext } from "../public/proof-prep-replacements.mjs";
 import { buildRecipeInventoryContributions } from "../lib/inventory-contributions.mjs";
+import { sanitizeKegPlanSnapshot } from "../lib/inventory-store.mjs";
 
 const citron = { id: "absolut-citron", name: "Absolut Citron", group: "Liquor Cabinet", bottleOz: 59.17, onHand: 0, hasCurrentCount: true, packSize: 1, unitCost: 32.9 };
 const lemon = { id: "lemon-drop", title: "Lemon Drop Martini(Vodka)", ingredients: [{ name: "Absolut Citron", raw: "Absolut Citron=14 bottles (1.75L)", oz: 828 }] };
@@ -17,6 +19,44 @@ test("November 2 saved counts buy Citron for next Thursday before any manual add
   assert.equal(result.orderUnits, 14);
   assert.deepEqual(result.rollingPrepTapNumbers, [60]);
   assert.equal(result.orderHoldReason, "");
+});
+
+test("the prep threshold forecasts the December 3 Ketel One purchase from the November 23 snapshot", () => {
+  const tap = {
+    key: "main-58-boozy-cucumber-lemonade-ketel-one-1", name: "Boozy Cucumber Lemonade (Ketel One) 1",
+    tapNumber: 58, wall: "Main", currentStockKegs: 0.484, avgWeeklyKegs: 0.100,
+    peakWeeklyKegs: 0.16915384615384615, preThursdayUsageSharePct: 0, orderQty: 0,
+  };
+  const snapshot = sanitizeKegPlanSnapshot({ generatedAt: "2026-11-23T21:45:46.089Z", items: [tap], tapInputs: [tap] });
+  assert.equal(snapshot.items.length, 0);
+  assert.equal(snapshot.tapInputs[0].peakWeeklyKegs, tap.peakWeeklyKegs);
+
+  const ingredient = { id: "ketel-one-cucumber-vodka", name: "Ketel One Cucumber Vodka",
+    group: "Liquor Cabinet", bottleOz: 33.814, onHand: 0, hasCurrentCount: true, unitCost: 28.2 };
+  const recipe = { title: "Boozy Cucumber Lemonade", ingredients: [
+    { name: ingredient.name, raw: "Ketel One Cucumber Vodka =12 bottles (1L)", oz: 405.768 },
+  ] };
+  const input = { tapInputs: snapshot.tapInputs, inventoryItems: [ingredient], recipes: [recipe], cocktails: [] };
+  const [next] = buildRollingCocktailIngredientOrders(input);
+  assert.deepEqual(next.rollingPrepWeeks, [0, 12]);
+  assert.equal(next.orderUnits, 12);
+
+  const [alreadyInStock] = buildRollingCocktailIngredientOrders({ ...input, inventoryItems: [{ ...ingredient, onHand: 12 }] });
+  assert.deepEqual(alreadyInStock.rollingPrepWeeks, [0, 12]);
+  assert.equal(alreadyInStock.orderUnits, 0);
+
+  const legacy = sanitizeKegPlanSnapshot({ ...snapshot, tapInputs: [{ ...tap, peakWeeklyKegs: null }] });
+  assert(!Object.hasOwn(legacy.tapInputs[0], "peakWeeklyKegs"));
+  const [old] = buildRollingCocktailIngredientOrders({ ...input, tapInputs: legacy.tapInputs });
+  assert.deepEqual(old.rollingPrepWeeks, [0, 0]);
+});
+
+test("Proof uses the same prep threshold for its next-Thursday requirement", () => {
+  const tap = { ...main, currentStockKegs: 0.484, avgWeeklyKegs: 0.1, peakWeeklyKegs: 0.16915384615384615 };
+  const item = { ...citron, vendor: "Proof", vendorSku: "22980", casePackaged: true, packSize: 6 };
+  const result = buildProofPrepOrderContext({ tapInputs: [tap], recipes: [lemon], inventoryItems: [item], cocktails: [] });
+  assert.equal(result.requirement, "required");
+  assert.deepEqual(result.candidates[0].forecastDemands.slice(0, 2), [{ week: 0, units: 0 }, { week: 1, units: 14 }]);
 });
 
 test("an early added Lemon Drop replaces next week's batch instead of buying twice", () => {

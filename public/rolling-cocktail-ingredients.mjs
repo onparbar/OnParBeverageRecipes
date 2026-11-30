@@ -1,6 +1,6 @@
 import { findRecipeIngredientInventory, recipeIngredientQuantityIssue, getRecipeIngredientBottlePackage, getRecipeIngredientInventoryUnits } from "./recipe-ingredient-inventory.mjs";
 import { findPlanningCocktailRecipe } from "./planning-cocktail-recipe.mjs";
-import { MINIMUM_KEG_CUSHION } from "./keg-demand-policy.mjs";
+import { getCocktailPrepTargetStock } from "./keg-demand-policy.mjs";
 import { normalizeLiquorTapProductName } from "./weekly-action-plan.mjs";
 import { applyInventoryCountPolicy, getUncountedInventoryAmount, isInventoryCountExcluded, isKitchenManagedInventoryItem } from "./inventory-count-policy.mjs";
 import { getLiquorTapBottleBatch } from "./liquor-tap-order-policy.mjs";
@@ -80,7 +80,8 @@ export function buildRollingCocktailIngredientOrders({
     const identity = `${String(tap.wall || "").toLowerCase()}:${n}`;
     const previous = seenTaps.get(identity);
     if (previous) {
-      if (previous.name !== tap.name || previous.currentStockKegs !== tap.currentStockKegs || previous.avgWeeklyKegs !== tap.avgWeeklyKegs) {
+      if (previous.name !== tap.name || previous.currentStockKegs !== tap.currentStockKegs
+        || previous.avgWeeklyKegs !== tap.avgWeeklyKegs || previous.peakWeeklyKegs !== tap.peakWeeklyKegs) {
         issues.push(`Tap ${n}: saved stock or product assignments conflict.`);
       }
       continue;
@@ -157,10 +158,11 @@ export function buildRollingCocktailIngredientOrders({
       continue;
     }
     const share = Math.min(100, nonnegative(tap.preThursdayUsageSharePct) ?? (300 / 7)) / 100;
+    const targetStock = getCocktailPrepTargetStock(tap);
     let remaining = Math.max(0, stock - average * share);
-    const current = planned ? plannedBatches : Math.max(0, Math.ceil(average + MINIMUM_KEG_CUSHION - remaining - 1e-9));
+    const current = planned ? plannedBatches : Math.max(0, Math.ceil(targetStock - remaining - 1e-9));
     remaining = Math.max(0, remaining + current - average);
-    const next = Math.max(0, Math.ceil(average + MINIMUM_KEG_CUSHION - remaining - 1e-9));
+    const next = Math.max(0, Math.ceil(targetStock - remaining - 1e-9));
     addDemand(tap, recipe, [planned ? 0 : current, next]);
   }
   if (!planned && !taps.length) issues.push("Saved cocktail tap stock and usage are required for the two-Thursday ingredient plan.");

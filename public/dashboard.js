@@ -16985,6 +16985,7 @@ async function saveInventorySnapshotAttempt({ replaceExisting = false, snapshotB
           currentStockKegs: item.currentStockKegs,
           currentStockOunces: item.currentStockOunces,
           avgWeeklyKegs: item.avgWeeklyKegs,
+          peakWeeklyKegs: item.peakWeeklyKegs,
           avgWeeklyOunces: item.avgWeeklyOunces,
           variabilityCushionPct: item.variabilityCushionPct,
           preThursdayUsageSharePct: item.preThursdayUsageSharePct,

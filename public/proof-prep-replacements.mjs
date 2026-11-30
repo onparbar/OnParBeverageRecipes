@@ -1,6 +1,6 @@
 import { findPlanningCocktailRecipe } from "./planning-cocktail-recipe.mjs";
 import { isKitchenManagedInventoryItem } from "./inventory-count-policy.mjs";
-import { MINIMUM_KEG_CUSHION } from "./keg-demand-policy.mjs";
+import { getCocktailPrepTargetStock } from "./keg-demand-policy.mjs";
 import { carryForwardPlannedProofPrep } from "./proof-planned-prep.mjs";
 import { findRecipeIngredientInventory, getRecipeIngredientInventoryUnits } from "./recipe-ingredient-inventory.mjs";
 
@@ -232,7 +232,7 @@ function buildProofLookAheadContext(options) {
       unresolved = true;
       continue;
     }
-    const cushion = MINIMUM_KEG_CUSHION;
+    const targetStock = getCocktailPrepTargetStock(tap);
     const preThursdayShare = clean(tap.preThursdayUsageSharePct) === ""
       ? 3 / 7 : Math.min(1, Math.max(0, number(tap.preThursdayUsageSharePct) / 100));
     let remaining = Math.max(0, stock - average * preThursdayShare);
@@ -241,7 +241,7 @@ function buildProofLookAheadContext(options) {
       // batch made in an earlier week remains available here, then expected
       // weekly usage is consumed below. This prevents the same prep action
       // from being recommended again in each future week.
-      const batches = Math.max(0, Math.ceil(average + cushion - remaining - 1e-9));
+      const batches = Math.max(0, Math.ceil(targetStock - remaining - 1e-9));
       if (batches) addRecipe(recipe, batches, week);
       remaining = Math.max(0, remaining + batches - average);
     }
