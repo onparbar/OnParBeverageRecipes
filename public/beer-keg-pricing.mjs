@@ -4,11 +4,13 @@ export const GUINNESS_KEG_OZ = GUINNESS_KEG_GALLONS * OUNCES_PER_GALLON;
 export const GUINNESS_KEG_PRICE = 185;
 
 const KNOWN_BEER_KEG_SIZES_OZ = Object.freeze({
+  "athletic-run-wild-na-beer": 992,
   guinness: GUINNESS_KEG_OZ,
   "stella-artois": 50 * 33.814,
 });
 
 const KEG_NAME_ALIASES = Object.freeze({
+  "athletic-run-wild-non-alcoholic-ipa": "athletic-run-wild-na-beer",
   "guinness-draught": "guinness",
 });
 

@@ -5571,7 +5571,7 @@ function getWeeklyPlanRecommendations({ live = false } = {}) {
       const unitCost = getWeeklyPlanLiquorBottleCost(ingredientId, orderProductName);
       return {
         ...item,
-        internalId: ingredientId,
+        internalId: item.key || ingredientId,
         orderProductName,
         vendor: vendorMapping?.vendor || inventoryItem?.vendorProduct?.vendor || "OHLQ",
         vendorSku: vendorMapping?.preferredSku || inventoryItem?.vendorProduct?.preferredSku || inventoryItem?.matchedSku || "",
@@ -20645,7 +20645,7 @@ function normalizeIngredientAlias(name) {
   if (/^jose cuervo gold(\s+tequila)?$/.test(normalized)) return "Jose Cuervo Gold";
   if (/^ket(t)?le one cucumber vodka$/.test(normalized)) return "Ketel One Cucumber Vodka";
   if (/^ket(t)?le one cucumber$/.test(normalized)) return "Ketel One Cucumber Vodka";
-  if (/^jose cuervo(\s+silver)?$/.test(normalized)) return "Jose Cuervo Silver";
+  if (/^jose cuervo(?:\s+(?:especial\s+)?silver(?:\s+tequila)?)?$/.test(normalized)) return "Jose Cuervo Silver";
   if (/^bull?iet$/.test(normalized) || /^bull?iet bourbon$/.test(normalized)) return "Bulleit Bourbon";
   if (/^crown royal(\s+whiskey)?$/.test(normalized)) return "Crown Royal";
   if (/^pomegrante schnapps$/.test(normalized)) return "Pomegranate Schnapps";

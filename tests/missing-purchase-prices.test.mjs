@@ -3,7 +3,9 @@ import test from "node:test";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { buildRawRecommendation } from "../lib/par-agent.mjs";
-import { buildWeeklyActionPlan } from "../public/weekly-action-plan.mjs";
+import { buildWeeklyActionPlan, normalizeLiquorTapProductName } from "../public/weekly-action-plan.mjs";
+import { getKnownBeerKegSizeOz } from "../public/beer-keg-pricing.mjs";
+import { buildVendorOrderDrafts } from "../public/vendor-order-drafts.mjs";
 import { getSavedTapOrderProduct, getTapOrderProductName } from "../public/tap-order-product.mjs";
 import { isPricingPlaceholder } from "../public/pricing-placeholders.mjs";
 import { getKegOrderDefaults } from "../public/keg-order-defaults.mjs";
@@ -79,6 +81,53 @@ test("previously unpriced saved liquor lines receive the same current bottle cos
   const result = load("hydrateWeeklyPlanLiquorTapPricing", pricingScope())(plan);
   assert.equal(result.orders.liquorTapBottles[0].estimatedCost, 88.36);
   assert.equal(result.summary.missingPriceCount, 0);
+});
+
+test("José Cuervo Silver can price its tap refill and cabinet order with the same saved SKU", () => {
+  const id = "jose-cuervo-silver";
+  const tapKey = "karaoke-85-jose-cuervo-silver-tequila-2";
+  const mapping = { vendor: "OHLQ", preferredSku: "5247D", productName: "Jose Cuervo Especial Silver 1.75L" };
+  const scope = {
+    ...pricingScope(),
+    clean: (value) => String(value || "").trim(),
+    normalizeLiquorTapProductName,
+    slugify: (value) => value.toLowerCase().replaceAll(" ", "-"),
+    getPreparedIngredientCanonicalName: () => "",
+    titleCaseIngredientName: (value) => value,
+    getVendorMapping: (key) => key === id ? mapping : null,
+    inventoryItems: [], ingredients: [], priceOverrides: { [id]: { bottlePrice: 34.78 } },
+    liveParRecommendations: { items: [{ key: tapKey, name: "Jose Cuervo Silver Tequila 2", isLiquorTap: true, orderQty: 2, actionType: "order", tapNumber: 85 }] },
+  };
+  scope.normalizeIngredientAlias = load("normalizeIngredientAlias", scope);
+  scope.getWeeklyPlanLiquorBottleCost = load("getWeeklyPlanLiquorBottleCost", scope);
+  const recommendations = load("getWeeklyPlanRecommendations", scope)({ live: true });
+  const plan = buildWeeklyActionPlan({ recommendations, inventoryItems: [{
+    id, name: "Jose Cuervo Silver", group: "Liquor Cabinet", orderUnits: 24, vendor: "OHLQ",
+    vendorSku: mapping.preferredSku, vendorProductName: mapping.productName, unitCost: 34.78, estimatedCost: 834.72,
+  }] });
+  const draft = buildVendorOrderDrafts(plan, {
+    generatedAt: "2026-11-30T18:53:39Z", sourceDate: "2026-11-30T18:53:39Z", now: new Date("2026-11-30T19:00:00Z"),
+  }).drafts.find(({ vendor }) => vendor === "OHLQ");
+  assert.equal(plan.summary.missingPriceCount, 0);
+  assert.deepEqual(draft.lines.map(({ internalId, vendorSku, requestedUnits }) => [internalId, vendorSku, requestedUnits]).sort(),
+    [[id, "5247D", 24], [tapKey, "5247D", 2]]);
+  assert.deepEqual(draft.blockers, []);
+});
+
+test("Athletic Run Wild uses its saved quarter-barrel cost on Main tap 37", () => {
+  const id = "athletic-run-wild-na-beer";
+  const item = { id, tapNumber: 37, wall: "Main", name: "Athletic Run Wild NA Beer 1" };
+  const scope = {
+    kegPriceOverrides: { [id]: { kegOz: "992", kegPrice: "91.50" } }, toNumber: Number,
+    isBeerPricingTap: () => true, isRoughlyEqual: (first, second) => first === second,
+    getKegSizeOverrideOz: getKnownBeerKegSizeOz, STANDARD_BEER_KEG_OZ: 1984,
+  };
+  for (const name of ["getExpectedBeerKegOz", "isStaleSmallBeerKegOverride", "getKegPricingOz", "getKegCatalogUnitCost"]) {
+    scope[name] = load(name, scope);
+  }
+  assert.equal(scope.getKegPricingOz(item), 992);
+  assert.equal(scope.getKegCatalogUnitCost(item), 91.50 / 992);
+  assert.equal(scope.getKegCatalogUnitCost({ ...item, name: "Other Beer 1" }), 0);
 });
 test("keg screen does not calculate an order for an unassigned seasonal placeholder", () => {
   const result = load("getKegNeedCalculation", {
