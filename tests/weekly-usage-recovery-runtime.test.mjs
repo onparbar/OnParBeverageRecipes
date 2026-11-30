@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mergeRecoveredWeeklyReport } from "../lib/weekly-usage-recovery.mjs";
+import { createWeeklyUsageRecovery, mergeRecoveredWeeklyReport } from "../lib/weekly-usage-recovery.mjs";
 import {
   createWeeklyUsageRecoveryJob,
   isWeeklyUsageRecoveryRuntimeEnabled,
@@ -159,4 +159,38 @@ test("a hidden report-only copy does not block usage recovery for the active tap
   assert.deepEqual(result.archivedItems, [archived]);
   assert.throws(() => mergeRecoveredWeeklyReport({ activeItems: [active, { ...active, id: "duplicate" }] }, report),
     /duplicate identities for tap 39/);
+});
+
+test("the automatic job retries on its next interval after a manual refresh hit a PMB outage", async () => {
+  let time = Date.parse("2026-11-30T13:00:00Z");
+  const active = { id: "42-psychopathy", tapNumber: 42, plu: 72521, name: "PsycHOPathy 1", displayUnit: "kegs", kegOz: 1984, history: [] };
+  let state = { initialized: true, revision: 7, data: { activeItems: [active], archivedItems: [], historyOverrides: {} } };
+  const readState = async () => state;
+  let pulls = 0;
+  let saves = 0;
+  const loadReport = async (week) => {
+    pulls += 1;
+    assert.equal(week.startDate, "2026-11-23");
+    if (pulls === 1) throw new Error("PMB temporarily unavailable");
+    return { ...week, items: [{ tapNumber: 42, plu: 72521, name: "PsycHOPathy 1", volumeOz: 19.84 }] };
+  };
+  const recover = createWeeklyUsageRecovery({ now: () => new Date(time), readState,
+    readSnapshot: async () => null,
+    replaceState: async ({ expectedRevision, data }) => {
+      assert.equal(expectedRevision, state.revision);
+      saves += 1;
+      state = { ...state, data, revision: expectedRevision + 1 };
+      return state;
+    } });
+  const run = createWeeklyUsageRecoveryJob({ now: () => time, readState, recover, loadReport,
+    readMetadata: async () => ({ initialized: true, revision: state.revision }) });
+
+  assert.equal((await recover(state, loadReport)).recovery.status, "pending");
+  time += 60_000;
+  assert.equal((await run()).recovery?.status, "pending");
+  assert.equal(pulls, 1);
+  time += 15 * 60_000;
+  assert.equal((await run()).data.activeItems[0].history[0].label, "11/23/26 - 11/29/26");
+  assert.equal(saves, 1);
+  assert.equal(pulls, 2);
 });
