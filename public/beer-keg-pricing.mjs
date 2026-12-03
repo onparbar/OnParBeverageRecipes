@@ -11,6 +11,7 @@ const KNOWN_BEER_KEG_SIZES_OZ = Object.freeze({
 
 const KEG_NAME_ALIASES = Object.freeze({
   "athletic-run-wild-non-alcoholic-ipa": "athletic-run-wild-na-beer",
+  "run-wild": "athletic-run-wild-na-beer",
   "guinness-draught": "guinness",
 });
 
@@ -37,14 +38,17 @@ function getProductNames(value) {
   return [value];
 }
 
-export function getKnownBeerKegSizeOz(value) {
+export function getKnownBeerKegKey(value) {
   for (const name of getProductNames(value)) {
     const rawKey = slugify(name);
     const key = KEG_NAME_ALIASES[rawKey] || rawKey;
-    const size = KNOWN_BEER_KEG_SIZES_OZ[key];
-    if (size) return size;
+    if (Object.hasOwn(KNOWN_BEER_KEG_SIZES_OZ, key)) return key;
   }
-  return 0;
+  return "";
+}
+
+export function getKnownBeerKegSizeOz(value) {
+  return KNOWN_BEER_KEG_SIZES_OZ[getKnownBeerKegKey(value)] || 0;
 }
 
 export function isBeerTapPosition(item) {

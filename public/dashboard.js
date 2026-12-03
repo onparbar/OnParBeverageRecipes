@@ -79,6 +79,7 @@ import {
   getCocktailRecipeYieldOz,
 } from "./cocktail-recipe-yields.mjs";
 import {
+  getKnownBeerKegKey,
   getKnownBeerKegSizeOz,
   isBeerTapPosition,
 } from "./beer-keg-pricing.mjs";
@@ -19875,7 +19876,7 @@ function getKegPricingKey(value) {
     .replace(/\b1\/2\b/gi, "")
     .trim();
   const key = slugify(normalizedName);
-  return KEG_PRICING_KEY_ALIASES[key] || key;
+  return KEG_PRICING_KEY_ALIASES[key] || getKnownBeerKegKey(key) || key;
 }
 
 function getKegDisplayName(value) {
@@ -19926,11 +19927,17 @@ function getKegSizeOverrideOz(item) {
 }
 
 function normalizeKnownKegSizeOverrides(source = {}) {
-  return Object.fromEntries(Object.entries(source).map(([id, override]) => {
-    const knownKegOz = getKnownBeerKegSizeOz(id);
-    if (!knownKegOz || !override || typeof override !== "object") return [id, override];
-    return [id, { ...override, kegOz: String(knownKegOz) }];
-  }));
+  const normalized = { ...source };
+  for (const [id, override] of Object.entries(source)) {
+    const key = getKnownBeerKegKey(id);
+    if (!key || !isPlainDashboardRecord(override)) continue;
+    // An older alias can supply a missing record. The canonical record wins when both exist.
+    if (key === id || !Object.hasOwn(normalized, key)) {
+      normalized[key] = { ...override, kegOz: String(getKnownBeerKegSizeOz(key)) };
+    }
+    if (key !== id) delete normalized[id];
+  }
+  return normalized;
 }
 
 function getIngredientPriceEditorValues(ingredient) {

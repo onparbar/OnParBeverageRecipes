@@ -4,7 +4,7 @@ import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { buildRawRecommendation } from "../lib/par-agent.mjs";
 import { buildWeeklyActionPlan, normalizeLiquorTapProductName } from "../public/weekly-action-plan.mjs";
-import { getKnownBeerKegSizeOz } from "../public/beer-keg-pricing.mjs";
+import { getKnownBeerKegKey, getKnownBeerKegSizeOz } from "../public/beer-keg-pricing.mjs";
 import { buildVendorOrderDrafts } from "../public/vendor-order-drafts.mjs";
 import { getSavedTapOrderProduct, getTapOrderProductName } from "../public/tap-order-product.mjs";
 import { isPricingPlaceholder } from "../public/pricing-placeholders.mjs";
@@ -128,6 +128,37 @@ test("Athletic Run Wild uses its saved quarter-barrel cost on Main tap 37", () =
   assert.equal(scope.getKegPricingOz(item), 992);
   assert.equal(scope.getKegCatalogUnitCost(item), 91.50 / 992);
   assert.equal(scope.getKegCatalogUnitCost({ ...item, name: "Other Beer 1" }), 0);
+});
+test("the legacy Run Wild price follows the active product into the Beverage Brief", () => {
+  const id = "athletic-run-wild-na-beer";
+  const tap = { id, tapNumber: 37, wall: "Main", name: "Athletic Run Wild NA Beer 1" };
+  const legacy = { "run-wild": { kegOz: "992", kegPrice: "91.50", vendorMapping: { vendor: "Heidelberg" } } };
+  const clean = (value) => String(value || "").trim();
+  const scope = {
+    clean, slugify: (value) => value.toLowerCase().replaceAll(" ", "-"), KEG_PRICING_KEY_ALIASES: {},
+    getKnownBeerKegKey, getKnownBeerKegSizeOz,
+    toNumber: Number, isBeerPricingTap: () => true, isRoughlyEqual: (a, b) => a === b,
+    getKegSizeOverrideOz: getKnownBeerKegSizeOz, STANDARD_BEER_KEG_OZ: 1984,
+    isPlainDashboardRecord: (value) => Boolean(value && typeof value === "object" && !Array.isArray(value)),
+    getCurrentTapPricingCoverage: () => null, kegWallItems: [tap], getKegLiveRow: () => null,
+    getKegCanonicalResolution: (item) => ({ product: item, operationallyVerified: true }),
+    getWeeklyPlanInventoryItems: () => [], isPricingPlaceholder, kegLiveLevelsStale: false,
+    liveTapPricingUpdatedAt: null, formatMissingCostMessage: () => "Missing cost",
+  };
+  for (const name of ["getKegPricingKey", "getKegDisplayName", "normalizeKnownKegSizeOverrides", "getExpectedBeerKegOz", "isStaleSmallBeerKegOverride", "getKegPricingOz", "getKegCatalogUnitCost"]) {
+    scope[name] = load(name, scope);
+  }
+  assert.equal(scope.getKegPricingKey("Run Wild"), scope.getKegPricingKey(tap.name));
+  scope.kegPriceOverrides = scope.normalizeKnownKegSizeOverrides(legacy);
+  scope.getKegWallPricing = (item) => ({ costPerOz: scope.getKegCatalogUnitCost(item) });
+  assert.deepEqual(Object.keys(scope.kegPriceOverrides), [id]);
+  assert.equal(scope.getKegCatalogUnitCost(tap), 91.50 / 992);
+  assert.equal(scope.kegPriceOverrides[id].vendorMapping.vendor, "Heidelberg");
+  assert.equal(load("getMissingPriceAlerts", scope)().length, 0);
+  scope.kegPriceOverrides = scope.normalizeKnownKegSizeOverrides({ ...legacy, [id]: { kegOz: "992", kegPrice: "95" } });
+  assert.equal(scope.getKegCatalogUnitCost(tap), 95 / 992);
+  scope.kegPriceOverrides = {};
+  assert.deepEqual(Array.from(load("getMissingPriceAlerts", scope)()[0].details), [`${tap.name} · Main tap 37`]);
 });
 test("keg screen does not calculate an order for an unassigned seasonal placeholder", () => {
   const result = load("getKegNeedCalculation", {
