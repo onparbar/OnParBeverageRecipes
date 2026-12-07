@@ -19538,6 +19538,8 @@ function getLiveBeerTapPricingRows(searchTerm = "") {
 
 function getKegPricingItemForLiveTapPrice(livePrice) {
   if (!livePrice?.name) return null;
+  const exactMatch = findKegPricingItem(livePrice.name);
+  if (exactMatch) return exactMatch;
   const aliases = getTapPriceAliases(livePrice.name);
   return kegPricingItems.find((item) => {
     const itemAliases = getTapPriceAliases(item.name);
@@ -19931,10 +19933,8 @@ function normalizeKnownKegSizeOverrides(source = {}) {
   for (const [id, override] of Object.entries(source)) {
     const key = getKnownBeerKegKey(id);
     if (!key || !isPlainDashboardRecord(override)) continue;
-    // An older alias can supply a missing record. The canonical record wins when both exist.
-    if (key === id || !Object.hasOwn(normalized, key)) {
-      normalized[key] = { ...override, kegOz: String(getKnownBeerKegSizeOz(key)) };
-    }
+    // Legacy records supply missing fields; explicit canonical values take precedence.
+    normalized[key] = { ...override, ...normalized[key], kegOz: String(getKnownBeerKegSizeOz(key)) };
     if (key !== id) delete normalized[id];
   }
   return normalized;

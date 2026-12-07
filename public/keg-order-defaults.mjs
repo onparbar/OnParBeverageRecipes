@@ -1,4 +1,4 @@
-import { GUINNESS_KEG_OZ, GUINNESS_KEG_PRICE } from "./beer-keg-pricing.mjs";
+import { getKnownBeerKegKey, GUINNESS_KEG_OZ, GUINNESS_KEG_PRICE } from "./beer-keg-pricing.mjs";
 
 function clean(value) {
   return String(value ?? "").replace(/\s+/g, " ").trim();
@@ -10,7 +10,7 @@ export function getKegOrderKey(value) {
     .replace(/\b1\/2\b/gi, "")
     .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  return KEG_PRICING_KEY_ALIASES[key] || key;
+  return KEG_PRICING_KEY_ALIASES[key] || getKnownBeerKegKey(key) || key;
 }
 
 export function getKegOrderDefaults(value) {
