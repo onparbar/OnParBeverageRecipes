@@ -1,4 +1,5 @@
 import {
+  getArchivedDeliveryPackSize,
   normalizeWeeklySnapshotCompletion,
   summarizeWeeklySnapshotCompletion,
 } from "./weekly-snapshot-completion.mjs";
@@ -25,6 +26,7 @@ export function renderSavedWeeklySnapshot(snapshot, helpers) {
   const taps = Array.isArray(plan?.tapInputs) ? plan.tapInputs : [];
   const orders = (Array.isArray(snapshot.orders) ? snapshot.orders : []).filter(order => order.ordered === true);
   const savedCompletion = normalizeWeeklySnapshotCompletion(snapshot.completion);
+  const canReview = helpers.canReview === true && Boolean(savedCompletion);
   const deliveries = savedCompletion?.deliveries?.length
     ? savedCompletion.deliveries
     : orders.map((order) => ({
@@ -106,14 +108,61 @@ export function renderSavedWeeklySnapshot(snapshot, helpers) {
     received: "Received",
     extra: "Received extra",
     partial: "Partially received",
+    short: "Short delivery",
     "not-received": "Not received",
     rejected: "Rejected",
   })[item.status] || "Not checked";
+  const reviewer = (name, at) => name
+    ? `${html(name)}<span class="table-note">${html(formatUpdatedAt(at))}</span>`
+    : "Not checked";
   const deliveryRows = deliveries.map((delivery) => `
     <tr class="inventory-group-row"><th scope="rowgroup" colspan="5">${html(delivery.vendor)}</th></tr>
-    ${delivery.items.map((item) => `<tr><td><strong>${html(item.name)}</strong></td><td>${quantity(item.quantity)}</td><td>${item.status === "pending" ? "Not checked" : quantity(item.receivedQuantity)}</td><td>${html(deliveryStatus(item))}</td><td>${item.handledBy ? `${html(item.handledBy)}<span class="table-note">${html(formatUpdatedAt(item.updatedAt))}</span>` : "Not checked"}</td></tr>`).join("")}`).join("");
+    ${delivery.items.map((item) => {
+      const canReviewItem = canReview && ["pending", "short"].includes(item.status);
+      const unit = item.unit || "units";
+      const pack = getArchivedDeliveryPackSize(snapshot, delivery, item);
+      const receivedUnit = pack > 1 ? "individual units" : unit;
+      const received = item.receivedQuantity === null ? "Quantity unknown" : pack > 1
+        ? `${quantity(item.receivedQuantity * pack)} individual units` : quantity(item.receivedQuantity);
+      return `<tr>
+        <td><strong>${html(item.name)}</strong></td>
+        <td>${quantity(item.quantity)} ${html(unit)}</td>
+        <td>${item.status === "pending" ? "Not checked" : received}</td>
+        <td>${html(deliveryStatus(item))}
+          ${canReviewItem ? `<details>
+            <summary>${item.status === "short" ? "Add received quantity" : "Record delivery result"}</summary>
+            <form data-past-checkoff="delivery" data-vendor-id="${html(delivery.id)}" data-item-id="${html(item.id)}">
+              <label>Received (${html(receivedUnit)}) <input name="receivedQuantity" type="number" min="0" max="9999" step="${pack === 1 && /^cases?$/i.test(unit) ? "any" : "1"}"${item.status === "short" ? " required" : ""}></label>
+              <span class="table-note">Enter 0 if none arrived.${item.status === "pending" ? " Leave blank if the delivery was short and the count is unknown." : ""}</span>
+              <button class="mini-button" type="submit">Save delivery result</button>
+              <span class="table-note" role="status"></span>
+            </form>
+          </details>` : ""}
+        </td>
+        <td>${reviewer(item.handledBy, item.updatedAt)}</td>
+      </tr>`;
+    }).join("")}`).join("");
   const cocktailRows = cocktails.map((item) => `<tr><td><strong>${html(item.displayName || item.name)}</strong>${item.walls?.length ? `<span class="table-note">${html(item.walls.join(", "))}${item.tapNumbers?.length ? ` · Tap ${html(item.tapNumbers.join(", "))}` : ""}</span>` : ""}</td><td>${quantity(item.quantity)}</td><td>${item.completed ? "Prepared" : "Not checked"}</td><td>${item.completed ? `${html(item.preparedBy)}<span class="table-note">${html(formatUpdatedAt(item.completedAt))}</span>` : "Not checked"}</td></tr>`).join("");
-  const liquorRefillRows = liquorRefills.map((item) => `<tr><td><strong>${html(item.displayName || item.name)}</strong>${item.walls?.length ? `<span class="table-note">${html(item.walls.join(", "))}${item.tapNumbers?.length ? ` · Tap ${html(item.tapNumbers.join(", "))}` : ""}</span>` : ""}</td><td>${quantity(item.quantity)}</td><td>${item.completed ? `${quantity(item.actualQuantity)} bottle${Number(item.actualQuantity) === 1 ? "" : "s"} added` : "Not checked"}</td><td>${item.completed ? `${html(item.preparedBy)}<span class="table-note">${html(formatUpdatedAt(item.completedAt))}</span>` : "Not checked"}</td></tr>`).join("");
+  const unavailableRefills = liquorRefills.filter((item) => item.unavailableAt).length;
+  const liquorRefillRows = liquorRefills.map((item) => {
+    let status = "Not checked";
+    if (item.completed) status = `${quantity(item.actualQuantity)} bottle${Number(item.actualQuantity) === 1 ? "" : "s"} added`;
+    else if (item.unavailableAt) status = "Stock unavailable";
+    return `<tr>
+      <td><strong>${html(item.displayName || item.name)}</strong>${item.walls?.length ? `<span class="table-note">${html(item.walls.join(", "))}${item.tapNumbers?.length ? ` · Tap ${html(item.tapNumbers.join(", "))}` : ""}</span>` : ""}</td>
+      <td>${quantity(item.quantity)}</td>
+      <td>${status}
+        ${canReview && !item.completed && !item.unavailableAt ? `<details>
+          <summary>Mark stock unavailable</summary>
+          <form data-past-checkoff="liquor-refill" data-item-id="${html(item.id)}">
+            <button class="mini-button" type="submit" aria-label="Confirm stock unavailable for ${html(item.displayName || item.name)}">Confirm stock unavailable</button>
+            <span class="table-note" role="status"></span>
+          </form>
+        </details>` : ""}
+      </td>
+      <td>${reviewer(item.unavailableBy || item.preparedBy, item.unavailableAt || item.completedAt)}</td>
+    </tr>`;
+  }).join("");
 
   return `<article class="weekly-snapshot-record" aria-label="Snapshot for ${html(dateLabel)}">
     <header class="weekly-snapshot-record__header">
@@ -153,9 +202,9 @@ export function renderSavedWeeklySnapshot(snapshot, helpers) {
       </div>
     </details>
     <details class="weekly-snapshot-section" data-snapshot-section="liquor-refills"${openSections.has("liquor-refills") ? " open" : ""}>
-      <summary><span>Liquor keg refills</span><strong>${quantity(completionSummary.liquorRefillCompleted)} of ${quantity(completionSummary.liquorRefillTotal)} completed</strong></summary>
+      <summary><span>Liquor keg refills</span><strong>${quantity(completionSummary.liquorRefillCompleted)} of ${quantity(completionSummary.liquorRefillTotal)} completed${unavailableRefills ? ` · ${quantity(unavailableRefills)} unavailable` : ""}</strong></summary>
       <div class="weekly-snapshot-section__body">
-        ${liquorRefillRows ? table("Saved liquor keg refill checkoffs", ["Liquor", "Planned bottles", "Status", "Completed by"], liquorRefillRows) : '<p class="muted">No liquor keg refills were required for this week.</p>'}
+        ${liquorRefillRows ? table("Saved liquor keg refill checkoffs", ["Liquor", "Planned bottles", "Status", "Recorded by"], liquorRefillRows) : '<p class="muted">No liquor keg refills were required for this week.</p>'}
       </div>
     </details>
   </article>`;

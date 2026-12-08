@@ -421,6 +421,12 @@ export function isRecommendationForOperatingWeek(generatedAt, now = new Date()) 
   return generatedWeek > 0 && currentWeek > 0 && generatedWeek === currentWeek;
 }
 
+export function isRecommendationFromPastOperatingWeek(generatedAt, now = new Date()) {
+  const generatedWeek = getMondayWeekStartTime(generatedAt);
+  const currentWeek = getMondayWeekStartTime(now);
+  return generatedWeek > 0 && generatedWeek < currentWeek;
+}
+
 export function formatOperatingWeekLabel(now = new Date()) {
   const startTime = getMondayWeekStartTime(now);
   if (!startTime) return "";

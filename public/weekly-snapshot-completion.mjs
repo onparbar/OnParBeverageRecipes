@@ -1,4 +1,6 @@
-const DELIVERY_STATUSES = new Set(["pending", "received", "partial", "not-received", "rejected", "extra"]);
+import { weeklyOrderItemId } from "./weekly-order-item-identity.mjs";
+
+const DELIVERY_STATUSES = new Set(["pending", "received", "partial", "not-received", "rejected", "extra", "short"]);
 
 function clean(value, length = 180) {
   return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, length);
@@ -27,7 +29,7 @@ function normalizeDeliveryItem(value = {}) {
     id,
     name,
     quantity: amount(value.quantity),
-    receivedQuantity: handledBy ? amount(value.receivedQuantity) : 0,
+    receivedQuantity: handledBy && status === "short" ? null : handledBy ? amount(value.receivedQuantity) : 0,
     unit: clean(value.unit, 40),
     status: handledBy ? status : "pending",
     handledBy,
@@ -82,6 +84,9 @@ function normalizeCocktail(value = {}) {
 function normalizeLiquorRefill(value = {}) {
   const base = normalizeCocktail(value);
   if (!base) return null;
+  const unavailableBy = base.completed ? "" : clean(value.unavailableBy, 80);
+  const unavailableAt = unavailableBy && timestamp(value.unavailableAt);
+  if (unavailableAt) return { ...base, actualQuantity: 0, unavailableBy, unavailableAt };
   return {
     ...base,
     actualQuantity: base.completed
@@ -114,6 +119,17 @@ export function buildWeeklySnapshotCompletion({ generatedAt, tracking, prep, upd
     liquorRefills: Array.isArray(prep?.liquorRefills) ? prep.liquorRefills : [],
     updatedAt,
   });
+}
+
+export function getArchivedDeliveryPackSize(snapshot, delivery, item) {
+  if (!/^cases?$/i.test(item.unit)) return 1;
+  const order = snapshot.orders?.find((entry) => entry.vendorId === delivery.id && entry.ordered === true);
+  const matching = order?.lines?.filter((line) => weeklyOrderItemId(delivery.vendor, line) === item.id);
+  if (matching?.length !== 1) return 1;
+  const [line] = matching;
+  const pack = Number(line.packSize);
+  return Number.isSafeInteger(pack) && pack > 1 && line.requestedCases === item.quantity
+    && line.requestedUnits === line.requestedCases * pack ? pack : 1;
 }
 
 export function summarizeWeeklySnapshotCompletion(value) {

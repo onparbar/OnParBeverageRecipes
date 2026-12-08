@@ -101,6 +101,7 @@ import {
   hasCompleteWeeklyUsageRows,
   hasWeeklyUsagePhysicalIdentityConflict,
   isRecommendationForOperatingWeek,
+  isRecommendationFromPastOperatingWeek,
   isWeeklyUsageRequiredItem,
   isWeeklyUsageNameFallbackEligible,
   isRecommendationSourceRevisionCurrent,
@@ -3166,6 +3167,19 @@ function bindEvents() {
       } };
       scheduleSharedDashboardStateSync("monitoring.prepCarryForwards");
       renderDashboardOverview();
+      return;
+    }
+    const snapshotReview = clean(target.dataset.dashboardTarget).match(/^past-week-checkoffs:(deliveries|cocktails):(.+)$/);
+    if (snapshotReview && inventoryHistoryList) {
+      const [, section, expectedId] = snapshotReview;
+      inventoryHistoryList.dataset.selectedSnapshotId = decodeURIComponent(expectedId);
+      switchTab("weekly-snapshots");
+      renderInventoryHistory();
+      const checklist = inventoryHistoryList.querySelector(`[data-snapshot-section="${section}"]`);
+      if (checklist) {
+        checklist.open = true;
+        checklist.querySelector("summary")?.focus();
+      }
       return;
     }
     if (comingSoonContact) {
@@ -17152,7 +17166,14 @@ function renderInventoryHistory() {
       dateLabel: formatInventorySnapshotLabel(getInventorySnapshotDate(snapshot)),
       simpleSyrupNeed: formatInventorySnapshotSimpleSyrupNeed(snapshot),
       currentSimpleSyrupNeed: getCurrentSnapshotSimpleSyrupNeed(snapshot),
+      canReview: inventorySharedInitialized && isRecommendationFromPastOperatingWeek(snapshot.kegPlanSnapshot?.generatedAt),
     });
+    content.onsubmit = (event) => {
+      const form = event.target.closest("[data-past-checkoff]");
+      if (!form) return;
+      event.preventDefault();
+      void reviewPastCheckoff(form, snapshot.id);
+    };
     content.querySelector(".inventory-history-restore")?.addEventListener("click", () => restoreInventorySnapshot(snapshot.id));
   };
   showSnapshot(selected);
@@ -17160,6 +17181,37 @@ function renderInventoryHistory() {
     const snapshot = snapshots.find((entry) => entry.id === event.target.value);
     if (snapshot) showSnapshot(snapshot);
   });
+}
+
+async function reviewPastCheckoff(form, snapshotId) {
+  const button = form.querySelector("button[type=submit]");
+  const feedback = form.querySelector("[role=status]");
+  if (button.disabled) return;
+  button.disabled = true;
+  feedback.textContent = "Saving…";
+  const section = form.closest("[data-snapshot-section]").dataset.snapshotSection;
+  try {
+    const state = await requestSharedInventory({
+      action: "review-past-checkoff",
+      snapshotId,
+      kind: form.dataset.pastCheckoff,
+      itemId: form.dataset.itemId,
+      vendorId: form.dataset.vendorId,
+      receivedQuantity: new FormData(form).get("receivedQuantity"),
+    });
+    if (state.revision >= inventorySharedRevision) {
+      applySharedInventoryState(state);
+      overlayInventoryOutboxes();
+    }
+    renderInventoryHistory();
+    renderDashboardOverview();
+    if (inventoryHistoryList.dataset.selectedSnapshotId === snapshotId) {
+      inventoryHistoryList.querySelector(`[data-snapshot-section="${section}"] > summary`)?.focus();
+    }
+  } catch (error) {
+    feedback.textContent = error.message || "The review could not be saved.";
+    button.disabled = false;
+  }
 }
 
 function renderInventorySnapshotValueSummary(summary) {

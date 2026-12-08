@@ -4,7 +4,7 @@ import {
   mutateSharedInventoryState,
   readSharedInventoryState,
 } from "../../../lib/inventory-shared-store.mjs";
-import { DASHBOARD_SESSION_COOKIE, getDashboardSessionRole } from "../../../lib/dashboard-auth.mjs";
+import { requireDashboardRequestIdentity } from "../../../lib/dashboard-auth.mjs";
 import { recordDashboardActivity } from "../../../lib/dashboard-activity-log.mjs";
 import { readParAgentState } from "../../../lib/par-agent.mjs";
 import { buildWeeklyOrderTracking } from "../../../lib/weekly-order-tracking.mjs";
@@ -21,16 +21,8 @@ async function getBody(request) {
   }
 }
 
-async function requireOwner(request) {
-  const session = request.cookies.get(DASHBOARD_SESSION_COOKIE)?.value;
-  const role = await getDashboardSessionRole(session);
-  if (role !== "owner") {
-    const error = new Error(role ? "Owner login required." : "Login required.");
-    error.code = role ? "OWNER_REQUIRED" : "LOGIN_REQUIRED";
-    error.status = role ? 403 : 401;
-    throw error;
-  }
-  return role;
+function requireOwner(request) {
+  return requireDashboardRequestIdentity(request, { owner: true });
 }
 
 function errorResponse(error) {
@@ -65,8 +57,12 @@ export async function POST(request) {
   let body = {};
   let role = "owner";
   try {
-    role = await requireOwner(request);
+    const identity = await requireOwner(request);
+    role = identity.role;
     body = await getBody(request);
+    if (body.action === "review-past-checkoff") {
+      body = { ...body, reviewedBy: identity.name };
+    }
     if (String(body.action || "") === "save-snapshot" && body.kegPlanSnapshot?.generatedAt) {
       const parState = await readParAgentState();
       const recommendations = parState?.recommendations;
@@ -96,6 +92,7 @@ export async function POST(request) {
       case "delete-custom":
       case "reorder-items":
       case "save-snapshot":
+      case "review-past-checkoff":
       case "delete-snapshot":
       case "restore-snapshot":
         state = await mutateSharedInventoryState(

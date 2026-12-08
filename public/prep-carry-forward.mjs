@@ -15,7 +15,10 @@ export function buildPriorWeekWorkAlert(prior, completion, current, acknowledgem
       prep ? `Cocktails: ${completion.cocktailCompleted} of ${completion.cocktailTotal} prepared.` : '',
     ].filter(Boolean).join(' '),
     details: [],
-    action: { label: 'Open Weekly Snapshots', target: 'weekly-snapshots' },
+    action: {
+      label: 'Open Weekly Snapshots',
+      target: `past-week-checkoffs:${deliveries ? 'deliveries' : 'cocktails'}:${encodeURIComponent(prior.id)}`,
+    },
     ...(prep && current?.id && current.id !== prior.id ? {
       actionLabel: 'Prep moved to this week',
       action: { target: `prep-carried-forward:${encodeURIComponent(prior.id)}` },
