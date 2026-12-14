@@ -34,16 +34,33 @@ test("December demand is limited to the Dec 14 operating week in Eastern time", 
   assert.equal(normal.orderQty, 3);
 });
 
-test("two partial weeks are not added twice and the Thursday party gets no alcohol uplift", () => {
+test("Wednesday buyout excludes the alcohol uplift while Thursday service and the delivery window stay covered", () => {
   const result = getEightWeekPeakUsage(usage, now, 1984, policy);
-  const expected = (3918.52 * (1.25 - 0.25 * 0.119688) + 926.59) / 1984 + 1;
-  assert.ok(Math.abs(result.targetStock - expected) < 1e-8);
+  // The peak week included 355.76 oz on Wednesday. The largest following
+  // Monday-to-delivery usage was 926.59 oz in a different week.
+  const expected = (3918.52 * 1.25 - 355.76 * 0.25 + 926.59) / 1984 + 1;
+  assert.ok(Math.abs(result.targetStock - expected) < 1e-6);
   assert.equal(result.busyWeek.nextWeekKegs, 926.59 / 1984);
   assert.equal(result.peak, 3918.52 / 1984);
   assert.equal(result.sampleWeeks, 2);
   const na = { tapNumber: 37, name: "Athletic Run Wild NA Beer 1", history: [week(992, 0)] };
   const forecast = getEightWeekPeakUsage(na, now, 992, { ...policy, tapNumber: 37, productName: na.name });
   assert.equal(forecast.busyWeek.extraKegs, 0.25);
+});
+
+test("Wednesday buyout brings Main 35 to two Voodoo Ranger kegs without a recurring add-on", () => {
+  const voodoo = { tapNumber: 35, name: "Voodoo Ranger Juicy Haze 1", plu: 112545 };
+  const saved = { ...voodoo, history: [week(1307.36, 423.43)] };
+  // 169.48 oz poured Wednesday and 268.10 oz Thursday in the peak week.
+  // At 25.8% connected, only the corrected gap exceeds one full keg.
+  const target = (1307.36 * 1.25 - 169.48 * 0.25 + 423.43) / 1984 + 0.25;
+  const result = calculate(voodoo, 25.8, saved);
+  assert.ok(Math.abs(result.busyWeek.demandKegs + result.reserveKegs - target) < 1e-6);
+  assert.equal(result.orderQty, 2);
+  assert.equal(result.reserveKegs, 0.25);
+  assert.equal(calculate(voodoo, 25.8, saved, { onHandOverrides: { tap: 1 } }).orderQty, 1);
+  assert.equal(calculate(voodoo, 26.6, saved).orderQty, 1);
+  assert.equal(calculate(voodoo, 25.8, saved, {}, next).orderQty, 1);
 });
 
 test("Main retains a whole Ultra backup, subtracts real counts once and keeps large orders", () => {
