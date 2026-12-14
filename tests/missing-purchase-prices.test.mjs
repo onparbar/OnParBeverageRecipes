@@ -86,6 +86,33 @@ test("previously unpriced saved liquor lines receive the same current bottle cos
   assert.equal(result.summary.missingPriceCount, 0);
 });
 
+test("Crown Royal Apple on Patio 16 uses the existing Crown Apple bottle price and SKU", () => {
+  const tap = {
+    key: "patio-16-crown-royal-apple-whiskey-3", name: "Crown Royal Apple Whiskey 3",
+    tapNumber: 16, isLiquorTap: true, actionType: "order", orderQty: 2,
+  };
+  const mapping = { vendor: "OHLQ", preferredSku: "2383D", productName: "Crown Royal Regal Apple" };
+  const scope = {
+    ...pricingScope(), normalizeIngredientAlias: value => value, normalizeLiquorTapProductName,
+    slugify: value => value.toLowerCase().replaceAll(" ", "-"),
+    ingredients: [], priceOverrides: { "crown-apple": { bottlePrice: 47 } },
+    getVendorMapping: id => id === "crown-apple" ? mapping : null,
+    liveParRecommendations: { items: [tap] },
+  };
+  scope.getWeeklyPlanLiquorBottleCost = load("getWeeklyPlanLiquorBottleCost", scope);
+  assert.equal(normalizeLiquorTapProductName("Crown Royal Apple (Whiskey) 3"), "Crown Apple");
+  assert.equal(normalizeLiquorTapProductName("Crown Royal Peach Whiskey 3"), "Crown Royal Peach Whiskey");
+  const preview = buildWeeklyActionPlan({ recommendations: load("getWeeklyPlanRecommendations", scope)({ live: true }) });
+  const saved = buildWeeklyActionPlan({ recommendations: [tap] });
+  saved.orders.liquorTapBottles[0].name = "Crown Royal Apple Whiskey";
+  const hydrated = load("hydrateWeeklyPlanLiquorTapPricing", scope)(saved);
+  for (const plan of [preview, hydrated]) {
+    const [line] = plan.orders.liquorTapBottles;
+    assert.deepEqual([line.quantity, line.unitCost, line.estimatedCost, line.vendorSku], [2, 47, 94, "2383D"]);
+    assert.equal(plan.summary.missingPriceCount, 0);
+  }
+});
+
 test("José Cuervo Silver can price its tap refill and cabinet order with the same saved SKU", () => {
   const id = "jose-cuervo-silver";
   const tapKey = "karaoke-85-jose-cuervo-silver-tequila-2";

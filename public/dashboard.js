@@ -5679,9 +5679,10 @@ function hydrateWeeklyPlanLiquorTapPricing(plan) {
   let resolvedMissingPriceCount = 0;
   const pricedLiquorTapBottles = liquorTapBottles.map((item) => {
     if (item.hasKnownPrice !== false && toNumber(item.estimatedCost) > 0) return item;
-    const ingredientId = slugify(normalizeIngredientAlias(item.name));
+    const ingredientName = normalizeIngredientAlias(normalizeLiquorTapProductName(item.name));
+    const ingredientId = slugify(ingredientName);
     const vendorMapping = getVendorMapping(ingredientId);
-    const unitCost = getWeeklyPlanLiquorBottleCost(ingredientId, normalizeIngredientAlias(item.name));
+    const unitCost = getWeeklyPlanLiquorBottleCost(ingredientId, ingredientName);
     if (!unitCost) return item;
     if (item.hasKnownPrice === false) resolvedMissingPriceCount += 1;
     return {

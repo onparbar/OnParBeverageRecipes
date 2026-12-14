@@ -63,6 +63,7 @@ export function normalizeLiquorTapProductName(value) {
   if (/^hennessy(?: cognac)?$/i.test(normalized)) return "Hennessy";
   if (/^jameson(?: irish)?(?: whiskey)?$/i.test(normalized)) return "Jameson";
   if (/^grey goose(?: vodka)?$/i.test(normalized)) return "Grey Goose";
+  if (/^crown(?: royal(?: regal)?)? apple(?: whisk(?:e)?y)?$/i.test(normalized)) return "Crown Apple";
   if (/^pink whitney(?: vodka)?$/i.test(normalized)) return "Pink Whitney";
   if (/^skr?ewball(?: peanut butter)?(?: whiskey)?$/i.test(normalized)) return "Screwball";
   return normalized;
