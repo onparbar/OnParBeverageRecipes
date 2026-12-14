@@ -11423,12 +11423,11 @@ function getWeeklyUsageForKegItem(item, displayBrand = item?.brand) {
   const liveRow = getKegLiveRow(item);
   // Pricing can supply an older display name while the physical tap is Coming Soon.
   const currentName = liveRow?.name || liveRow?.tapProduct || displayBrand;
-  if (isPricingPlaceholder(currentName)) {
-    const retained = getSavedTapOrderProduct({ ...item, name: currentName }, weeklyUsageItems, weeklyUsageArchivedItems);
-    if (retained?.name && !isPricingPlaceholder(retained.name)) return retained;
-  }
+  const tapMatch = getSavedTapOrderProduct({
+    ...item, name: currentName, plu: liveRow?.plu ?? item?.plu,
+  }, weeklyUsageItems, weeklyUsageArchivedItems);
+  if (isPricingPlaceholder(currentName) && tapMatch?.name && !isPricingPlaceholder(tapMatch.name)) return tapMatch;
   const tapNumber = toNumber(item?.tapNumber);
-  const tapMatch = weeklyUsageItems.find((entry) => toNumber(entry.tapNumber) === tapNumber);
   const liveName = liveRow?.name || liveRow?.tapProduct || "";
   const sameLiveProduct = getWeeklyUsageNameKeys(liveName, { stripWallNumber: true })
     .some((key) => getWeeklyUsageNameKeys(displayBrand, { stripWallNumber: true }).includes(key));
@@ -14050,6 +14049,7 @@ function getKegNeedCalculation(item) {
     : getKegFullOunces(liveRow, item);
   const peakUsage = getEightWeekPeakUsage(usageItem || {}, new Date(), fullOunces, {
     kind: normalizeTitle(item.type) === "cocktail" ? "cocktail" : "beer",
+    tapNumber: item.tapNumber,
     wall: item.wall,
     productName: orderProductName,
   });
@@ -14065,6 +14065,7 @@ function getKegNeedCalculation(item) {
     ...buildStockGapRecommendation({ targetStock: bufferedTarget, position }),
     reserveKegs: peakUsage.reserveKegs,
     reserveReason: peakUsage.reserveReason,
+    ...(peakUsage.busyWeek ? { peakUsage } : {}),
   };
 }
 
@@ -14082,7 +14083,7 @@ function renderKegNeedCell(item, need) {
   const fullOunces = placeholder
     ? getKegSizeOverrideOz(usageItem) || STANDARD_BEER_KEG_OZ
     : getKegFullOunces(liveRow, item);
-  const peakUsage = getEightWeekPeakUsage(usageItem || {}, new Date(), fullOunces);
+  const peakUsage = calculation?.peakUsage ?? getEightWeekPeakUsage(usageItem || {}, new Date(), fullOunces);
   const usage = unit === "kegs"
     ? peakUsage
     : getSixWeekUsage(usageItem || {});
@@ -14094,9 +14095,15 @@ function renderKegNeedCell(item, need) {
       <strong>${usage.sampleWeeks ? `${formatNumber(usage.average)} ${usageUnit}` : "Not available"}</strong>
       <span class="tap-product-detail__label">8-week high</span>
       <strong>${peakUsage.sampleWeeks && (unit === "kegs" || fullOunces > 0) ? `${formatNumber(unit === "oz" ? peakUsage.peak * fullOunces : peakUsage.peak)} ${unit}` : "Not available"}</strong>
+      ${peakUsage.busyWeek ? `
+        <span class="tap-product-detail__label">Dec 14 busy week</span>
+        <strong>+${formatNumber(peakUsage.busyWeek.extraKegs)} kegs</strong>
+        <span class="tap-product-detail__label">Dec 21–24</span>
+        <strong>+${formatNumber(peakUsage.busyWeek.nextWeekKegs)} kegs</strong>
+      ` : ""}
       <span class="tap-product-detail__label">Need at least</span>
       <strong>${calculation ? `${formatNumber(calculation.targetStock)} ${unit}` : "Not available"}</strong>
-      ${calculation?.reserveKegs === 1 ? `<span class="tap-product-detail__label">Backup reserve</span><strong>${escapeHtml(calculation.reserveReason)}</strong>` : ""}
+      ${calculation?.reserveKegs === 1 || peakUsage.busyWeek ? `<span class="tap-product-detail__label">Backup reserve</span><strong>${escapeHtml(calculation.reserveReason)}</strong>` : ""}
     </div>
   </details>`;
 }

@@ -1,3 +1,4 @@
+import { getDecemberKegForecast, getDecemberKegProfile } from "./december-keg-forecast.mjs";
 import { getSixWeekUsage } from "./six-week-usage.mjs";
 import { getKegOrderKey } from "./keg-order-defaults.mjs";
 
@@ -23,6 +24,7 @@ export function getCocktailPrepTargetStock(tap) {
 }
 
 export function getEightWeekPeakUsage(item = {}, now = new Date(), fullOunces = 0, policy = {}) {
+  const profile = getDecemberKegProfile(item, policy, now);
   const history = (item.history || []).map((entry) => {
     const exact = entry.volumeOz;
     const hasExact = exact !== null && exact !== undefined && exact !== ""
@@ -32,10 +34,20 @@ export function getEightWeekPeakUsage(item = {}, now = new Date(), fullOunces = 
     const value = hasExact && fullOunces > 0 ? Number(exact) / fullOunces
       : hasValue && item.displayUnit === "oz" ? (fullOunces > 0 ? Number(entry.value) / fullOunces : null)
       : hasValue ? Number(entry.value) : null;
+    // PMB retained the measured ounces for Blue Moon but lost the package
+    // size on the placeholder tap. Only this verified half-barrel can use them.
+    if (profile?.product === "blue-moon" && Number(item.plu) === 38391 && fullOunces === 1984
+      && entry.source === "PMB" && entry.hasValue === false && hasExact && Number(exact) > 0
+      && entry.usageUnknownReason === "Poured ounces were saved, but this product's keg size is unavailable.") {
+      return { ...entry, value, hasValue: true, usageUnknownReason: "" };
+    }
     return { ...entry, value };
   });
   const usage = getSixWeekUsage({ ...item, history }, now, KEG_DEMAND_WEEKS);
   const peak = usage.values.length ? Math.max(...usage.values) : null;
   const reserve = getKegReservePolicy(policy);
-  return { ...usage, peak, ...reserve, targetStock: peak === null ? null : peak + reserve.reserveKegs };
+  const busyWeek = getDecemberKegForecast(profile, usage, peak, fullOunces);
+  const demandKegs = busyWeek?.demandKegs ?? peak;
+  return { ...usage, peak, ...reserve, busyWeek, demandKegs,
+    targetStock: demandKegs === null ? null : demandKegs + reserve.reserveKegs };
 }

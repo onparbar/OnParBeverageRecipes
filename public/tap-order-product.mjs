@@ -1,3 +1,5 @@
+import { isDecemberKegWeek } from "./december-keg-forecast.mjs";
+import { getKegOrderKey } from "./keg-order-defaults.mjs";
 import { isPricingPlaceholder } from "./pricing-placeholders.mjs";
 
 // A PMB placeholder does not replace the last saved product on a physical tap.
@@ -15,10 +17,23 @@ export function getTapOrderProductName(tap, savedProduct = null, onDeck = null) 
 
 // Weekly Usage archives the previous product when PMB switches to Coming Soon.
 // Only that most recent changeover can supply a retained product and its usage.
-export function getSavedTapOrderProduct(tap, activeItems = [], archivedItems = []) {
+export function getSavedTapOrderProduct(tap, activeItems = [], archivedItems = [], now = new Date()) {
   const tapNumber = Number(tap?.tapNumber);
   if (!(tapNumber > 0)) return null;
   const active = activeItems.find((item) => Number(item.tapNumber) === tapNumber) || null;
+  // The Dec 7–13 Guinness report is still archived under its exact tap
+  // and PLU while the active row says Coming Soon. Never borrow a different
+  // beer's history or use these pours if the live product changes.
+  if (tapNumber === 39 && Number(tap.plu) === 187456 && isPricingPlaceholder(active?.name)
+    && getKegOrderKey(tap.name || tap.brand) === "guinness" && isDecemberKegWeek(now)) {
+    const matches = archivedItems.filter(item => Number(item.tapNumber) === tapNumber
+      && Number(item.plu) === Number(tap.plu) && getKegOrderKey(item.name) === "guinness");
+    if (matches.length !== 1 || !isPricingPlaceholder(matches[0].replacedBy)) return null;
+    const report = matches[0].history?.some(entry => entry.source === "PMB" && entry.hasValue === true
+      && entry.reportStartDate === "2026-12-07" && entry.reportEndDate === "2026-12-13"
+      && Number(entry.plu) === Number(tap.plu) && Number(entry.tapNumber) === tapNumber && Number(entry.volumeOz) > 0);
+    return report ? matches[0] : null;
+  }
   if (!isPricingPlaceholder(tap?.name || tap?.brand)
     || (active?.name && !isPricingPlaceholder(active.name))) return active;
   const archived = archivedItems
