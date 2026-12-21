@@ -57,7 +57,8 @@ export function renderSavedWeeklySnapshot(snapshot, helpers) {
         preparedBy: "",
         completedAt: "",
       }));
-  const liquorRefills = savedCompletion?.liquorRefills?.length
+  // A saved checklist can intentionally be empty after an order adjustment.
+  const liquorRefills = savedCompletion && Array.isArray(snapshot.completion.liquorRefills)
     ? savedCompletion.liquorRefills
     : (Array.isArray(plan?.items) ? plan.items : []).filter((item) => item.isLiquorTap && Number(item.orderQty) > 0).map((item) => ({
         id: item.key,

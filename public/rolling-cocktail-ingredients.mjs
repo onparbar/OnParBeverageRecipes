@@ -29,6 +29,8 @@ function key(value) {
   if (/^patron silver(?: tequila)?$/.test(normalized)) return "patron silver";
   if (/^crown (?:royal )?apple(?: whisk(?:e)?y)?$/.test(normalized)) return "crown apple";
   if (/^jack daniels(?: (?:tennessee )?whisk(?:e)?y)?$/.test(normalized)) return "jack daniels";
+  if (/^absolut (?:raspberri|raspberry)(?: vodka)?$/.test(normalized)) return "absolut raspberri";
+  if (/^absolut (?:vanilia|vanilla)(?: vodka)?$/.test(normalized)) return "absolut vanilia";
   return /^bacardi(?: superior(?: traveler)?(?: rum)?)?$/.test(normalized) ? "bacardi superior" : normalized;
 }
 function nonnegative(value) {

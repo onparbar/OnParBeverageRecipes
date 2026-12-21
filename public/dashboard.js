@@ -5842,12 +5842,14 @@ async function recallCurrentWeeklyPlan() {
 }
 
 async function loadWeeklyOrderTracking() {
+  const requestedTracking = weeklyOrderTracking;
   try {
     const knownRevision = toNumber(weeklyOrderTracking?.stateRevision);
     const path = knownRevision > 0 ? `/api/weekly-order-tracking?revision=${knownRevision}` : "/api/weekly-order-tracking";
     const { response, result } = await requestOperationalSharedJson(path, {
       headers: { Accept: "application/json" },
     }, SHARED_HISTORY_REQUEST_TIMEOUT_MS);
+    if (weeklyOrderTracking !== requestedTracking && !(result?.stateRevision > weeklyOrderTracking.stateRevision)) return true;
     if (!response.ok) throw new Error(result?.error || "Weekly order tracking could not be loaded.");
     if (result?.unchanged === true) return true;
     weeklyOrderTracking = normalizeWeeklyOrderTracking(result);
@@ -5921,12 +5923,15 @@ let dashboardFinishWeekSaving = false;
 let dashboardFinishWeekMessage = "";
 
 async function loadDashboardStaffPrepPlan() {
+  const requestedPrep = dashboardStaffPrepPlan;
   try {
     const knownRevision = toNumber(dashboardStaffPrepPlan?.stateRevision);
     const path = knownRevision > 0 ? `/api/staff-prep-plan?revision=${knownRevision}` : "/api/staff-prep-plan";
     const { response, result } = await requestOperationalSharedJson(path, {
       headers: { Accept: "application/json" },
     });
+    // A background read started before an order edit can finish after the save.
+    if (dashboardStaffPrepPlan !== requestedPrep && !(result?.stateRevision > dashboardStaffPrepPlan.stateRevision)) return true;
     if (!response.ok) throw new Error(result?.error || "Cocktail prep history could not be loaded.");
     if (result?.unchanged === true) return true;
     dashboardStaffPrepPlan = normalizeDashboardStaffPrepPlan(result);
@@ -6111,6 +6116,7 @@ async function saveWeeklyOrderPlaced(vendorId, ordered, orderedBy, expectedDraft
 }
 
 async function saveVendorOrderDraftAction(payload) {
+  const generatedAt = weeklyOrderTracking.generatedAt;
   const adjusting = ["set-order-adjustment", "set-order-adjustments", "remove-order-adjustment"].includes(payload.action);
   const approving = ["approve-draft", "review-and-approve"].includes(payload.action);
   weeklyOrderTrackingMessage = approving ? "Reviewing vendor order..." : adjusting ? "Saving Weekly Plan changes..." : "Saving vendor draft...";
@@ -6119,16 +6125,28 @@ async function saveVendorOrderDraftAction(payload) {
       method: "POST",
       credentials: "same-origin",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({ generatedAt: weeklyOrderTracking.generatedAt, ...payload }),
+      body: JSON.stringify({ generatedAt, ...payload }),
     });
     const result = await parseJsonResponse(response);
     if (!response.ok) throw new Error(result?.error || "The vendor draft could not be saved.");
+    if (adjusting && (generatedAt !== weeklyOrderTracking.generatedAt || result.stateRevision < weeklyOrderTracking.stateRevision)) return;
     weeklyOrderTracking = normalizeWeeklyOrderTracking(result);
     weeklyOrderTrackingMessage = approving
       ? "Vendor order approved and ready for handoff."
       : payload.action === "reopen-draft" ? "Draft reopened. Remove unwanted items or use Change quantities, then review and approve again. Existing vendor carts are unchanged."
-      : adjusting ? "Weekly Plan updated." : "Vendor draft saved for review.";
-    await loadParAgentState();
+      : adjusting ? clean(result.refillMessage) || "Weekly Plan updated." : "Vendor draft saved for review.";
+    if (adjusting) {
+      reconcileWeeklyOrderTrackingRevision();
+      const prep = result.staffPrepPlan;
+      if (prep?.generatedAt === generatedAt && Array.isArray(prep?.liquorRefills)
+          && weeklyOrderTracking.stateRevision >= toNumber(dashboardStaffPrepPlan.stateRevision)) {
+        dashboardStaffPrepPlan = normalizeDashboardStaffPrepPlan({
+          ...prep, available: true, stateRevision: weeklyOrderTracking.stateRevision,
+        });
+      }
+    } else {
+      await loadParAgentState();
+    }
   } catch (error) {
     weeklyOrderTrackingMessage = error?.message || "The vendor draft could not be saved.";
   }
@@ -6253,21 +6271,16 @@ function renderWeeklyPlanLiquorTapRows(items) {
 
 function renderWeeklyPlanLiquorRefillRows(items) {
   const completionAvailable = dashboardStaffPrepPlan.available
+    && Array.isArray(dashboardStaffPrepPlan.liquorRefills)
     && Boolean(getCurrentWeeklyPlanSnapshot(parAgentState?.recommendations, new Date()))
     && clean(dashboardStaffPrepPlan.generatedAt) === clean(parAgentState?.recommendations?.generatedAt);
-  const tapKey = (item) => (item.tapNumbers || []).map(String).sort().join("|");
-  const savedRefills = completionAvailable ? dashboardStaffPrepPlan.liquorRefills || [] : [];
-  return renderWeeklyPlanLiquorRefillRowsView(items.map((item) => {
-    const saved = savedRefills.find((refill) => clean(refill.name).toLowerCase() === clean(item.name).toLowerCase()
-      && tapKey(refill) === tapKey(item));
-    return {
-      ...getWeeklyPlanProductViewItem(item),
-      completed: saved?.completed === true,
-      actualQuantity: saved?.actualQuantity,
-      completionItem: saved,
-      completionSaving: dashboardFinishWeekSaving,
-    };
-  }), { editable: completionAvailable && !isEmployeeDashboard });
+  // The saved checklist can have fewer bottles or no refills after a supplier edit.
+  const refills = completionAvailable ? dashboardStaffPrepPlan.liquorRefills : items;
+  return renderWeeklyPlanLiquorRefillRowsView(refills.map((item) => ({
+    ...getWeeklyPlanProductViewItem(item),
+    completionItem: completionAvailable ? item : undefined,
+    completionSaving: dashboardFinishWeekSaving,
+  })), { editable: completionAvailable && !isEmployeeDashboard });
 }
 
 function renderWeeklyPlanGroup(title, count, content, accent = "") {
@@ -8736,6 +8749,7 @@ function bindOwnerWeeklyOrderTrackingEvents() {
   weeklyPlan?.querySelector("[data-reload-supplier-orders]")?.addEventListener("click", event => {
     event.currentTarget.disabled = true;
     void refreshWeeklyOrderTracking();
+    void refreshDashboardStaffPrepPlan();
   });
   weeklyPlan?.querySelectorAll("[data-recalculate-held-ingredients]").forEach(button => {
     button.addEventListener("click", async () => {

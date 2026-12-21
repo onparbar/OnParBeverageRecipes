@@ -143,6 +143,24 @@ test("weekly snapshot view shows delivery, cocktail, and liquor-refill completio
   assert.match(html, /Not checked/);
 });
 
+test("history honors an empty saved refill checklist and uses tap orders for older snapshots without one", () => {
+  const generatedAt = "2026-12-21T16:41:14.981Z";
+  const helpers = { escapeHtml: String, formatNumber: String, money: String, formatUpdatedAt: String, canReview: true };
+  const tap = { key: "tap-10", name: "Absolut Vanilia", isLiquorTap: true, tapNumber: 10, orderQty: 3 };
+  const snapshot = { savedAt: generatedAt, kegPlanSnapshot: { generatedAt, items: [tap] } };
+  const legacy = renderSavedWeeklySnapshot(snapshot, helpers);
+  assert.match(legacy, /Absolut Vanilia/);
+  assert.match(legacy, /Liquor keg refills<\/span><strong>0 of 1 completed/);
+  assert.equal(getWeeklySnapshotCompletionSummary(snapshot).liquorRefillTotal, 1);
+
+  const completion = buildWeeklySnapshotCompletion({ generatedAt, prep: { liquorRefills: [] } });
+  const saved = { ...snapshot, completion };
+  const html = renderSavedWeeklySnapshot(saved, helpers);
+  assert.doesNotMatch(html, /Absolut Vanilia|data-past-checkoff="liquor-refill"/);
+  assert.match(html, /Liquor keg refills<\/span><strong>0 of 0 completed/);
+  assert.equal(getWeeklySnapshotCompletionSummary(saved).liquorRefillTotal, 0);
+});
+
 test("a historical shortage clears the unchecked-work warning and a skipped refill records zero stock used", () => {
   const generatedAt = "2026-11-30T18:53:00Z";
   const now = new Date("2026-12-08T17:00:00Z");

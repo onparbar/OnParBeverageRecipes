@@ -1,3 +1,4 @@
+import { describeRefillChanges } from "../../../lib/liquor-order-refills.mjs";
 import { NextResponse } from "next/server";
 import { requireDashboardRequestIdentity, requireDashboardRequestRole } from "../../../lib/dashboard-auth.mjs";
 import { readParAgentState, readParAgentStateMetadata, writeParAgentState } from "../../../lib/par-agent.mjs";
@@ -113,6 +114,16 @@ export async function POST(request) {
     );
     // Quantity edits apply to the locked purchase plan. Reforecasting here can
     // remove unrelated lines when current recipe evidence needs review.
+    const adjusting = ["set-order-adjustment", "set-order-adjustments", "remove-order-adjustment"].includes(body.action);
+    const priorRefills = state.recommendations.weeklyPlanSnapshot?.plan?.prep?.liquorRefills;
+    const nextRefills = updatedRecommendations.weeklyPlanSnapshot?.plan?.prep?.liquorRefills;
+    const refillChanged = adjusting && nextRefills !== priorRefills;
+    const refillMessage = refillChanged
+      ? describeRefillChanges(
+          priorRefills ?? state.recommendations.weeklyPlanSnapshot.plan.orders.liquorTapBottles,
+          nextRefills, updatedRecommendations.items,
+        )
+      : "";
     let inventoryPlan = null;
     let blockedItems = [];
     let receiptVendorId = "";
@@ -140,8 +151,15 @@ export async function POST(request) {
         inventoryPlan = proposedPlan;
       }
       assertInventoryContributionPlan(inventoryPlan);
+    }
+    const receiptState = inventoryPlan ? applyBeerReceiptCounts(
+      state, updatedRecommendations, priorTracking,
+      buildWeeklyOrderTracking(updatedRecommendations), effectiveBody,
+    ) : { ...state, recommendations: updatedRecommendations };
+    // Keep the archived checklist in sync without recording a delivery or consuming bottles.
+    if (inventoryPlan || refillChanged) {
       inventoryPlan = {
-        ...inventoryPlan,
+        ...(inventoryPlan ?? { sources: [] }),
         weeklySnapshotCompletion: buildWeeklySnapshotCompletion({
           generatedAt: updatedRecommendations.generatedAt,
           tracking: buildWeeklyOrderTracking(updatedRecommendations),
@@ -149,10 +167,6 @@ export async function POST(request) {
         }),
       };
     }
-    const receiptState = inventoryPlan ? applyBeerReceiptCounts(
-      state, updatedRecommendations, priorTracking,
-      buildWeeklyOrderTracking(updatedRecommendations), effectiveBody,
-    ) : { ...state, recommendations: updatedRecommendations };
     const persist = async () => {
       const nextRevision = Number(state.revision) + 1;
       return writeParAgentState({
@@ -183,7 +197,7 @@ export async function POST(request) {
         assertPlan: assertInventoryContributionPlan,
         persist,
         applyInventory: () => recoverPendingInventoryUpdates(),
-        recordActivity: (savedState) => recordDashboardActivity({
+        recordActivity: refillChanged ? async () => {} : (savedState) => recordDashboardActivity({
           area: "Orders",
           action: "received vendor delivery",
           role,
@@ -227,13 +241,14 @@ export async function POST(request) {
         action,
         role,
         revision: saved.revision,
-        summary: `${trackedVendor} ${action} for Weekly Plan ${priorTracking.generatedAt}; real submission remains manual.`,
+        summary: `${trackedVendor} ${action} for Weekly Plan ${priorTracking.generatedAt}. ${refillMessage} Supplier submission remains manual.`.replace(/ +/g, " "),
         dedupe: body.action !== "set-ordered",
       }).catch(() => { console.error("Weekly order saved; activity logging unavailable."); });
     }
     return jsonResponse({
       available: true,
       message: "Weekly order tracking saved.",
+      ...(adjusting ? { staffPrepPlan: buildStaffPrepPlan(saved.recommendations), refillMessage } : {}),
       stateRevision: saved.revision,
       ...buildWeeklyOrderTracking(role === "owner" ? await withSavedBeerCatalog(saved.recommendations) : saved.recommendations),
       inventoryUpdate,
