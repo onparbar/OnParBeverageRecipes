@@ -1,4 +1,5 @@
 import { isPricingPlaceholder } from "./pricing-placeholders.mjs";
+import { DASHBOARD_OVERVIEW_TARGETS } from "./dashboard-overview.mjs";
 
 function clean(value) {
   return String(value || "").replace(/\s+/g, " ").trim();
@@ -99,6 +100,10 @@ function consolidateReadinessAlerts(alerts, readiness = {}, mondayRun = {}) {
       details: [],
     };
     const rank = { info: 0, warning: 1, critical: 2 };
+    if (key === "shared" && alert.action?.target === DASHBOARD_OVERVIEW_TARGETS.retrySharedData) {
+      group.action = alert.action;
+      group.actionLabel = alert.action.label;
+    }
     if ((rank[alert.severity] || 0) > (rank[group.severity] || 0)) group.severity = alert.severity;
     for (const message of cleanList(messages)) {
       const normalized = message.toLowerCase().replace(/[.!]+$/, "");

@@ -315,7 +315,8 @@ const EMPLOYEE_SHARED_RECIPE_CACHE_STORAGE_KEY = "cocktail-dashboard-employee-sh
 const OWNER_LOGIN_SYNC_LOCK_STORAGE_KEY = "cocktail-dashboard-owner-login-sync-lock";
 const OWNER_LOGIN_SYNC_LOCK_MAX_AGE_MS = 2 * 60 * 1000;
 const ORDER_REHEARSAL_AVAILABLE = false;
-const DASHBOARD_STATE_REQUEST_TIMEOUT_MS = 6000;
+// Allow the store's eight-second request deadline plus the trip to the dashboard.
+const DASHBOARD_STATE_REQUEST_TIMEOUT_MS = 15_000;
 const OPERATIONAL_SHARED_REQUEST_TIMEOUT_MS = 8000;
 // Inventory and usage requests transfer full histories. A write can also spend
 // time in several storage calls before the browser receives its acknowledgement.
@@ -1239,6 +1240,10 @@ async function init() {
 }
 
 let failedSharedReadRecoveryPromise = null;
+
+function isDashboardSetupReady() {
+  return dashboardSharedProvisioned && dashboardSharedState.initialized;
+}
 
 function retryFailedSharedReads() {
   if (failedSharedReadRecoveryPromise) return failedSharedReadRecoveryPromise;
@@ -3188,6 +3193,12 @@ function bindEvents() {
     }
     if (target.dataset.mondayRunStep) {
       openMondayRunStep(target.dataset.mondayRunStep, target.dataset.dashboardTarget);
+      return;
+    }
+    if (target.dataset.dashboardTarget === DASHBOARD_OVERVIEW_TARGETS.retrySharedData) {
+      target.disabled = true;
+      target.textContent = "Checking shared data…";
+      void retryFailedSharedReads().finally(renderDashboardOverview);
       return;
     }
     if (target.dataset.dashboardTarget === DASHBOARD_OVERVIEW_TARGETS.sharedDashboardSetup) {
@@ -7111,7 +7122,8 @@ function renderDashboardOverview() {
     recipes: { missingRecipeCount: recipeCoverage.missing.length },
     deferred: { cocktailIngredientNetting: true },
   }, { now: new Date() });
-  const tapPrintAlerts = getTapWallPrintAlerts();
+  const tapPrintSheets = isDashboardSetupReady() ? buildTapWallPrintSheets() : [];
+  const tapPrintAlerts = getTapWallPrintAlerts(tapPrintSheets);
   const missingPriceAlerts = getMissingPriceAlerts();
   const currentSnapshot = getCurrentMondayInventorySnapshot(inventoryHistory, new Date());
   const priorSnapshot = [...inventoryHistory]
@@ -7144,7 +7156,7 @@ function renderDashboardOverview() {
         const saved = getSavedTapOrderProduct(tap, weeklyUsageItems, weeklyUsageArchivedItems);
         return { tapNumber: item.tapNumber, name: getTapOrderProductName(tap, saved) || tap.name };
       }),
-      tapPrintSheets: buildTapWallPrintSheets(),
+      tapPrintSheets,
     });
     const visibleKpis = overview.kpis.filter((kpi) => (
       !["items-to-order", "cocktails-to-make"].includes(kpi.id)
@@ -7976,7 +7988,9 @@ function renderDashboardCategoryMix(mix) {
 }
 
 function renderDashboardPulseHistoryStatus(profitMix) {
-  const expectedWeek = getCompletedMondayWeekStarts(1)[0]?.getTime() || 0;
+  // The mix stores the Monday printed on the report as a UTC calendar date.
+  const monday = getCompletedMondayWeekStarts(1)[0];
+  const expectedWeek = Date.UTC(monday.getFullYear(), monday.getMonth(), monday.getDate());
   const behind = !profitMix.weekStartTime || profitMix.weekStartTime < expectedWeek;
   if (!behind && !weeklyUsageDisplayReadError && !weeklyUsageSharedOutbox) return "";
   const message = weeklyUsageSharedOutbox
@@ -8260,8 +8274,8 @@ function buildTapWallPrintSheets() {
     });
 }
 
-function getTapWallPrintAlerts() {
-  const changedSheets = buildTapWallPrintSheets().filter((sheet) => !sheet.isCurrent);
+function getTapWallPrintAlerts(sheets) {
+  const changedSheets = sheets.filter((sheet) => !sheet.isCurrent);
   if (!changedSheets.length) return [];
   return [{
     id: "tap-wall-sheets-outdated",
@@ -8304,14 +8318,17 @@ function renderTapPrintWorkspace() {
   }
   if (!sheets.some((sheet) => sheet.key === activeTapPrintWall)) activeTapPrintWall = sheets[0].key;
   const activeSheet = sheets.find((sheet) => sheet.key === activeTapPrintWall) || sheets[0];
+  const canCheckPrints = isDashboardSetupReady();
+  const printStatus = !canCheckPrints ? "Print history unavailable"
+    : activeSheet.isCurrent ? formatTapWallPrintedAt(activeSheet.printedAt) : "Needs printing";
   tapPrintWorkspace.innerHTML = `
     <section class="tap-print-workspace">
       <header class="tap-print-toolbar">
-        <div><h2>Tap sheets</h2><p>${activeSheet.isCurrent ? formatTapWallPrintedAt(activeSheet.printedAt) : "Needs printing"}</p></div>
+        <div><h2>Tap sheets</h2><p>${printStatus}</p></div>
         <button class="primary-button" type="button" data-print-tap-wall="${escapeHtml(activeSheet.key)}">Print ${escapeHtml(activeSheet.label)}</button>
       </header>
       <div class="tap-print-wall-tabs" role="tablist" aria-label="Wall to print">
-        ${sheets.map((sheet) => `<button class="${sheet.key === activeTapPrintWall ? "is-active" : ""}" type="button" role="tab" data-tap-print-wall="${escapeHtml(sheet.key)}" aria-selected="${sheet.key === activeTapPrintWall}">${escapeHtml(sheet.label)}${sheet.isCurrent ? "" : '<span aria-label="Needs printing">!</span>'}</button>`).join("")}
+        ${sheets.map((sheet) => `<button class="${sheet.key === activeTapPrintWall ? "is-active" : ""}" type="button" role="tab" data-tap-print-wall="${escapeHtml(sheet.key)}" aria-selected="${sheet.key === activeTapPrintWall}">${escapeHtml(sheet.label)}${!canCheckPrints || sheet.isCurrent ? "" : '<span aria-label="Needs printing">!</span>'}</button>`).join("")}
       </div>
       <div class="tap-sheet-preview">${sheets.map(renderTapWallSheet).join("")}</div>
     </section>
@@ -13929,6 +13946,7 @@ function clearKegOnDeckIfInstalled(itemOrKey, currentProduct) {
 }
 
 function reconcileInstalledKegOnDeckProducts() {
+  if (!isDashboardSetupReady()) return [];
   const replacedAt = new Date().toISOString();
   const cleared = kegWallItems.flatMap((item) => {
     const liveProduct = getKegLiveRow(item);
@@ -18028,6 +18046,8 @@ function getComingSoonUntappdFields(item) {
 }
 
 async function hydrateComingSoonLiquorItemsFromUntappd() {
+  // Background enrichment must not create a local draft that blocks setup recovery.
+  if (!isDashboardSetupReady()) return;
   const targets = comingSoonItems.filter((item) => item.kind === "liquor" && clean(item.untappdQuery));
   if (!targets.length) return;
 
@@ -20886,7 +20906,9 @@ function getVendorSyncName(vendorProduct) {
 }
 
 async function runVendorSync({ automatic = false } = {}) {
-  if (vendorSyncRunning || isEmployeeDashboard) return { ok: false, skipped: true };
+  if (vendorSyncRunning || isEmployeeDashboard || (automatic && !isDashboardSetupReady())) {
+    return { ok: false, skipped: true };
+  }
   const syncScope = automatic ? "all" : vendorSyncScope;
   const candidates = getVendorMappedItems(syncScope);
   if (!candidates.length) {

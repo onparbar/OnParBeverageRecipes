@@ -3,6 +3,7 @@ const HOUR_MS = 60 * 60 * 1000;
 
 export const DASHBOARD_OVERVIEW_TARGETS = Object.freeze({
   sharedDashboardSetup: "shared-dashboard-setup",
+  retrySharedData: "retry-shared-data",
   refreshPmb: "refresh-pmb",
   weeklyPlan: "weekly-plan",
   kegLevels: "keg-levels",
@@ -345,13 +346,19 @@ function buildSharedAlerts(sharedSources) {
 
   if (unavailable.length) {
     const labels = unavailable.map((source) => source.label);
+    const setupOnly = unavailable.length === 1 && unavailable[0].key === "dashboard";
+    const canRetrySetup = setupOnly && !unavailable[0].savePending;
     alerts.push(makeAlert({
       id: "shared-state-unavailable",
       severity: "critical",
       priority: 20,
       title: "Shared data could not be verified",
-      message: `${joinLabels(labels)} ${unavailable.length === 1 ? "is" : "are"} unavailable or not yet checked. Treat local values as unconfirmed until shared storage is reachable.`,
-      action: makeAction("Check shared data", unavailable[0].target),
+      message: canRetrySetup
+        ? "Dashboard setup couldn’t load. Prices and tap sheet status are unconfirmed."
+        : `${joinLabels(labels)} ${unavailable.length === 1 ? "is" : "are"} unavailable or not yet checked. Treat local values as unconfirmed until shared storage is reachable.`,
+      action: canRetrySetup
+        ? makeAction("Retry", DASHBOARD_OVERVIEW_TARGETS.retrySharedData)
+        : makeAction("Check shared data", unavailable[0].target),
     }));
   }
 
