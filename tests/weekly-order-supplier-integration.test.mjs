@@ -50,6 +50,7 @@ function fixture(drafts, { tracking = {}, rehearsal = false, savedDrafts = [], m
     getVendorOrderDraftModel: () => model,
   };
   vm.runInContext([
+    "vendorOrderItemLabel",
     "renderVendorOrderAdjustments", "renderAssistedOrderPanel", "getVendorWorkflowState", "renderVendorOrderDraftWorkspace",
   ].map(source).join("\n"), vm.createContext(context));
   return { context, model, render: (guided = true) => context.renderVendorOrderDraftWorkspace({}, {}, model, { guided }) };
@@ -64,6 +65,30 @@ function cards(html) {
 function button(html, attribute) {
   return html.match(new RegExp(`<button[^>]*${attribute}[^>]*>`))?.[0] || "";
 }
+
+test("same-SKU liquor lines show their purpose in order review and adjustments", () => {
+  const product = { vendor: "OHLQ", vendorSku: "0069L", name: "Absolut Vanilia" };
+  const adjustmentCatalog = [
+    { ...product, catalogId: "refill", lineType: "Liquor tap bottle", orderable: true, quantityUnit: "bottles" },
+    { ...product, catalogId: "cabinet", lineType: "Liquor bottle", orderable: true, quantityUnit: "bottles" },
+  ];
+  const adjustments = [
+    { ...product, catalogId: "cabinet", quantity: 4, quantityUnit: "bottles", reason: "Prep", adjustedBy: "Sam" },
+    { ...product, catalogId: "refill", quantity: 3, quantityUnit: "bottles", reason: "Tap", adjustedBy: "Sam" },
+  ];
+  const lines = adjustmentCatalog.map((item, i) => line(item.name, i + 3, { ...item, internalId: item.catalogId }));
+  const f = fixture([draft("OHLQ", lines)], { tracking: { adjustmentCatalog, adjustments } });
+  for (const guided of [true, false]) {
+    const html = f.render(guided);
+    assert.match(html, /value="refill"[^>]*data-order-adjustment-current-quantity="3"[^>]*>[^<]*Absolut Vanilia \(tap refill\)<\/option>/);
+    assert.match(html, /value="cabinet"[^>]*data-order-adjustment-current-quantity="4"[^>]*>[^<]*Absolut Vanilia \(cocktail prep \/ cabinet\)<\/option>/);
+    assert.match(html, /Absolut Vanilia \(tap refill\)(?:<\/strong><span>|<\/th><td>)3 bottles/);
+    assert.match(html, /Absolut Vanilia \(cocktail prep \/ cabinet\)(?:<\/strong><span>|<\/th><td>)4 (?:bottles|units)/);
+    assert.match(html, /Absolut Vanilia \(tap refill\)<\/strong> · 3 bottles.*?data-order-adjustment-remove="refill"/);
+    assert.match(html, /Absolut Vanilia \(cocktail prep \/ cabinet\)<\/strong> · 4 bottles.*?data-order-adjustment-remove="cabinet"/);
+  }
+  assert.equal(f.model.drafts[0].lines[0].productName, product.name);
+});
 
 test("guided cards keep every supplier, original totals, keg quantities, and cooler destinations", () => {
   const drafts = [

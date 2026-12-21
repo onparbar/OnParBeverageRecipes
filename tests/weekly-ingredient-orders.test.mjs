@@ -231,6 +231,61 @@ test("refill reservations exclude bottles already purchased and never count a ra
   }
 });
 
+function adjustedCitronTap({ quantity, orderQty = 4, cabinetUsedQty = 0, cabinetOrder = 0 }) {
+  const refill = { key: "citron-tap", id: "citron-tap", name: citron.name, isLiquorTap: true, tapNumber: 9, wall: "Patio",
+    actionType: orderQty ? "order" : "none", orderQty, refillBottleQty: orderQty + cabinetUsedQty, cabinetUsedQty,
+    cabinetInventoryId: citron.id, vendor: citron.vendor, vendorSku: citron.vendorSku, unitCost: citron.unitCost };
+  const state = fixture({ items: [refill], quantity: cabinetOrder });
+  const line = buildWeeklyOrderTracking(state, now()).adjustmentCatalog.find(item => item.lineType === "Liquor tap bottle");
+  return applyWeeklyOrderTrackingUpdate(state, {
+    action: "set-order-adjustment", generatedAt, vendor: line.vendor, catalogId: line.catalogId,
+    quantity, reason: "Tap count corrected", adjustedBy: "Sam",
+  }, { role: "owner", now });
+}
+
+test("increasing a four-bottle tap order to six reserves only the cabinet bottles assigned to the tap", () => {
+  for (const cabinetUsedQty of [0, 2]) {
+    const state = adjustedCitronTap({ quantity: 6, cabinetUsedQty });
+    state.items.push({ name: "Lemon Drop", key: "added-lemon", actionType: "make", orderQty: 1 });
+    const options = { inventoryItems: [{ ...citron, onHand: 14 }], tapInputs: [] };
+    const next = refresh(state, options);
+    const { plan, ingredientOrderReview } = next.weeklyPlanSnapshot;
+    assert.equal(plan.prep.liquorRefills[0].quantity, 6 + cabinetUsedQty);
+    assert.equal(plan.orders.liquor[0]?.quantity ?? 0, cabinetUsedQty);
+    assert.deepEqual(ingredientOrderReview, []);
+    assert.deepEqual(refresh(next, options), next);
+  }
+});
+
+test("tap edits cannot create or hide a cocktail shortage for the same supplier SKU", () => {
+  for (const quantity of [0, 2, 6]) {
+    let state = adjustedCitronTap({ quantity, cabinetOrder: 10 });
+    assert.deepEqual(refresh(state).weeklyPlanSnapshot.ingredientOrderReview, []);
+    const vendor = buildWeeklyOrderTracking(state, now()).vendors[0];
+    state = applyWeeklyOrderTrackingUpdate(state, { action: "set-ordered", generatedAt,
+      vendorId: vendor.id, ordered: true, orderedBy: "Sam" }, { role: "owner", now });
+    const next = refresh(state);
+    assert.deepEqual(next.weeklyPlanSnapshot.plan.orders, state.weeklyPlanSnapshot.plan.orders);
+    assert.deepEqual(next.weeklyPlanSnapshot.ingredientOrderReview.map(row => [row.kind, row.quantity]), [
+      ["additional-order", 4],
+    ]);
+  }
+});
+
+test("the first purchase for a cabinet-covered tap cannot cover a new cocktail batch", () => {
+  let state = adjustedCitronTap({ orderQty: 0, cabinetUsedQty: 2, quantity: 3 });
+  const vendor = buildWeeklyOrderTracking(state, now()).vendors[0];
+  state = applyWeeklyOrderTrackingUpdate(state, { action: "set-ordered", generatedAt,
+    vendorId: vendor.id, ordered: true, orderedBy: "Sam" }, { role: "owner", now });
+  state.items.push({ name: "Lemon Drop", key: "added-lemon", actionType: "make", orderQty: 1 });
+  const next = refresh(state, { inventoryItems: [{ ...citron, onHand: 14 }], tapInputs: [] });
+  assert.equal(next.weeklyPlanSnapshot.plan.prep.liquorRefills[0].quantity, 5);
+  assert.deepEqual(next.weeklyPlanSnapshot.plan.orders.liquorTapBottles, []);
+  assert.deepEqual(next.weeklyPlanSnapshot.ingredientOrderReview.map(row => [row.kind, row.quantity]), [
+    ["additional-order", 2],
+  ]);
+});
+
 test("new prep against a placed supplier reports the refill reservation as an additional purchase", () => {
   const item = { ...citron, onHand: 14 };
   const refill = { key: "citron-refill", name: item.name, orderProductName: item.name, isLiquorTap: true,

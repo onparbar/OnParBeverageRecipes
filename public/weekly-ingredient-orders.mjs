@@ -7,7 +7,12 @@ import { weeklyOrderItemId, legacyWeeklyOrderItemId } from "./weekly-order-item-
 const clean = value => String(value ?? "").replace(/\s+/g, " ").trim();
 const number = value => Math.max(0, Number(value) || 0);
 const vendorKey = value => clean(value).toLowerCase();
-const productKey = (vendor, item) => `${vendorKey(vendor)}|${clean(item.vendorSku || item.preferredSku || item.internalId || item.id || item.name).toLowerCase()}`;
+// A supplier SKU can appear on both the tap and the cocktail order. Compare
+// each with its own purchases so a tap edit cannot create or hide a prep gap.
+const productKey = (vendor, item) => [
+  vendorKey(vendor), item.lineType === "Liquor tap bottle" ? "tap" : "inventory",
+  clean(item.vendorSku || item.preferredSku || item.internalId || item.id || item.name).toLowerCase(),
+].join("|");
 
 function adjustmentContext(recommendations, snapshot, inventoryItems) {
   const adjustments = Object.values(recommendations.weeklyOrderTracking?.orderAdjustments || {})
@@ -17,7 +22,12 @@ function adjustmentContext(recommendations, snapshot, inventoryItems) {
     ...(snapshot.orderCatalog || []),
     ...(snapshot.savedBeerCatalog || []),
     ...inventoryItems,
-    ...(recommendations.items || []),
+    // A fully cabinet-covered tap has no frozen supplier line. Its first
+    // purchase still belongs to tap refills when rebuilding an adjusted order.
+    ...(recommendations.items || []).map(item => item.isLiquorTap
+      ? { ...item, internalId: item.id || item.internalId || item.key,
+        orderCategory: "liquorTapBottles", lineType: "Liquor tap bottle" }
+      : item),
   ];
   const manualCatalog = adjustments.flatMap(adjustment => {
     const source = sources.find(item => vendorKey(item.vendor) === vendorKey(adjustment.vendor)
@@ -42,10 +52,12 @@ function modelUnits(model) {
 
 function cabinetRefillReservations(recommendations, plan) {
   const reserved = new Map();
+  const adjusted = new Set();
   for (const item of recommendations.items || []) {
     const id = clean(item.cabinetInventoryId);
     if (!item.isLiquorTap || !id) continue;
     reserved.set(id, (reserved.get(id) || 0) + number(item.cabinetUsedQty));
+    if (item.orderLimitedRefill && item.orderLimitedRefill.generatedAt === recommendations.generatedAt) adjusted.add(id);
   }
   // Newer saved prep lines retain an exact inventory identity. This also
   // supports snapshots that no longer retain their raw recommendation rows.
@@ -55,6 +67,9 @@ function cabinetRefillReservations(recommendations, plan) {
     if (id) refillsByInventory.set(id, [...(refillsByInventory.get(id) || []), refill]);
   }
   for (const [id, refills] of refillsByInventory) {
+    // An edited refill uses the original cabinet allocation. The frozen order
+    // omits extra bottles purchased by the manager, so it cannot infer stock.
+    if (adjusted.has(id)) continue;
     const needed = refills.reduce((total, item) => total + number(item.quantity), 0);
     const purchased = (plan.orders?.liquorTapBottles || []).filter(line => refills.some(refill => {
       const identities = new Set([refill.id, ...(refill.internalIds || [])].map(clean).filter(Boolean));
@@ -174,8 +189,6 @@ export function refreshWeeklyIngredientOrders({
   });
   plan.prep = snapshot.plan.prep;
   const actual = modelUnits(buildUnifiedVendorOrderModel(plan, { snapshot, orderPolicy: policy, ...context }));
-  // Include unchanged tap/refill purchases when netting a shared supplier SKU:
-  // those bottles already have a purpose and cannot cover new prep twice.
   const desired = new Map();
   for (const group of groupWeeklyPlanOrdersByVendor({ ...snapshot.plan, orders: desiredOrders })) {
     for (const item of group.items) {

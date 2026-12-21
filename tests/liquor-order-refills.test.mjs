@@ -179,3 +179,94 @@ test("a stale quantity or an invalid second line leaves every refill alone", () 
     assertRefills(state, [[[4, 5, 91], 7]]);
   }
 });
+
+test("positive edits replace the tap quantity in either direction and undo restores each original tap", () => {
+  const state = fixture([tap(4, donJulio, "2722D", 2), tap(91, donJulio, "2722D", 2)]);
+  let current = state;
+  for (const [quantity, expected] of [[6, [3, 3]], [2, [1, 1]], [5, [3, 2]], [1, [1, 0]], [6, [3, 3]]]) {
+    current = update(current, "set-order-adjustment", adjustment(current, "2722D", quantity));
+    assertRefills(current, [[quantity === 1 ? [4] : [4, 91], quantity]]);
+    assert.deepEqual(current.items.map(item => item.refillBottleQty), expected);
+    assert.equal(adjustment(current, "2722D").expectedQuantity, quantity);
+  }
+  const undone = update(current, "remove-order-adjustment", adjustment(current, "2722D"));
+  assert.deepEqual(undone.items, state.items);
+  assertRefills(undone, [[[4, 91], 4]]);
+});
+
+test("positive edits separate the tap bottles from cocktail prep on the same OHLQ product", () => {
+  const sku = "9232D";
+  const state = fixture([
+    { ...tap(92, "Tito's Vodka", sku, 2), cabinetReservedForCocktails: 60 },
+    { key: "daiquiri", actionType: "make", name: "Daiquiri", orderQty: 2, tapNumber: 1 },
+  ], [{
+    id: "tito-s", group: "Liquor Cabinet", name: "Tito's", vendor: "OHLQ", vendorSku: sku,
+    vendorProductName: "Tito's Vodka", orderUnits: 24, unitCost: 25, cocktailPrepRequiredBottles: 48,
+  }]);
+  const increased = update(state, "set-order-adjustment", adjustment(state, sku, 6));
+  assertRefills(increased, [[[92], 6]]);
+  assert.equal(adjustment(increased, sku, 0, "liquor").expectedQuantity, 24);
+  const prepOnly = update(increased, "set-order-adjustment", adjustment(increased, sku, 26, "liquor"));
+  assertRefills(prepOnly, [[[92], 6]]);
+  const both = update(prepOnly, "set-order-adjustments", {
+    adjustments: [adjustment(prepOnly, sku, 18, "liquor"), adjustment(prepOnly, sku, 3)],
+  });
+  assertRefills(both, [[[92], 3]]);
+  assert.equal(both.items[0].cabinetReservedForCocktails, 60);
+  assert.equal(adjustment(both, sku, 0, "liquor").expectedQuantity, 18);
+  assert.deepEqual(buildStaffPrepPlan(both).items, buildStaffPrepPlan(state).items);
+});
+
+test("an explicit order adds bottles only to the tap's original cabinet allocation", () => {
+  for (const cabinet of [2, 4]) {
+    const state = fixture([{ ...tap(4, donJulio, "2722D", 4, cabinet), cabinetReservedForCocktails: 8 }]);
+    const changed = update(state, "set-order-adjustment", adjustment(state, "2722D", 3));
+    assertRefills(changed, [[[4], 3 + cabinet]]);
+    assert.equal(changed.items[0].cabinetUsedQty, cabinet);
+    const undone = update(changed, "remove-order-adjustment", adjustment(changed, "2722D"));
+    assertRefills(undone, [[[4], 4]]);
+  }
+});
+
+test("completed and manually dismissed refills stay put after positive edits", () => {
+  const state = fixture([tap(4, donJulio, "2722D", 4)]);
+  const increased = update(state, "set-order-adjustment", adjustment(state, "2722D", 6));
+  const dismissed = dismiss(increased, 4);
+  assertRefills(update(dismissed, "set-order-adjustment", adjustment(dismissed, "2722D", 8)), []);
+  const [task] = buildStaffPrepPlan(increased).liquorRefills;
+  const completed = applyStaffPrepPlanUpdate(increased, {
+    generatedAt, itemId: task.id, completed: true, preparedBy: "Sam", actualQuantity: 5,
+  }, { now });
+  const revised = update(completed, "set-order-adjustment", adjustment(completed, "2722D", 3));
+  assert.deepEqual(buildStaffPrepPlan(revised).liquorRefills, buildStaffPrepPlan(completed).liquorRefills);
+});
+
+test("stale staff counts are rejected even if the taps did not change and actual bottles can still differ", () => {
+  const state = fixture([tap(4, donJulio, "2722D", 4)]);
+  const [old] = buildStaffPrepPlan(state).liquorRefills;
+  const changed = update(state, "set-order-adjustment", adjustment(state, "2722D", 6));
+  const payload = { generatedAt, itemId: old.id, expectedQuantity: 4, actualQuantity: 4, completed: true, preparedBy: "Sam" };
+  assert.throws(() => applyStaffPrepPlanUpdate(changed, payload, { now }),
+    { status: 409, code: "STAFF_LIQUOR_QUANTITY_CHANGED" });
+  const checked = applyStaffPrepPlanUpdate(changed, { ...payload, expectedQuantity: 6, actualQuantity: 5 }, { now });
+  const [saved] = buildStaffPrepPlan(checked).liquorRefills;
+  assert.equal(saved.quantity, 6);
+  assert.equal(saved.actualQuantity, 5);
+});
+
+test("a combined refill must still fit the staff checkoff limit", () => {
+  const state = fixture([tap(4, donJulio, "2722D", 2), tap(91, donJulio, "2722D", 2)]);
+  assert.throws(() => update(state, "set-order-adjustment", adjustment(state, "2722D", 100)),
+    { code: "LIQUOR_REFILL_QUANTITY_INVALID" });
+  assertRefills(state, [[[4, 91], 4]]);
+});
+
+test("a case is not a single bottle and undo preserves the original Buffalo Trace refill", () => {
+  const state = fixture([tap(15, "Buffalo Trace", "1499L", 3)]);
+  assert.equal(adjustment(state, "1499L").expectedQuantity, 1);
+  const removed = update(state, "set-order-adjustment", adjustment(state, "1499L", 0));
+  const undone = update(removed, "remove-order-adjustment", adjustment(removed, "1499L"));
+  assertRefills(undone, [[[15], 3]]);
+  const increased = update(state, "set-order-adjustment", adjustment(state, "1499L", 2));
+  assertRefills(increased, [[[15], 3]]);
+});

@@ -31,7 +31,7 @@ export function renderFinishWeekChecklistItems(items, kind) {
     return `
       <div class="finish-week-item${completed ? " is-complete" : ""}">
         <label>
-          <input type="checkbox" data-finish-prep-item="${escapeHtml(item.id)}" data-finish-prep-kind="${escapeHtml(kind)}" data-completed="${completed}"${completed ? " checked" : ""}>
+          <input type="checkbox" data-finish-prep-item="${escapeHtml(item.id)}" data-finish-prep-kind="${escapeHtml(kind)}"${isLiquor ? ` data-expected-quantity="${toNumber(item.quantity)}"` : ""} data-completed="${completed}"${completed ? " checked" : ""}>
           <span>
             <strong>${escapeHtml(item.displayName || item.name)}</strong>
             ${!isLiquor ? `<small>${escapeHtml(kegDestination(item, { cocktail: true }))}</small>` : ""}
@@ -57,7 +57,7 @@ export function renderInlinePrepCompletion(item, kind, { saving = false } = {}) 
   if (completed) return `<b>${formatNumber(quantity)} ${unit} ${isLiquor ? "added" : "prepped"}</b>`;
   return `<div class="weekly-plan-inline-completion">
     ${isLiquor ? `<label class="finish-week-quantity"><span>Bottles to add</span><input type="number" min="1" max="99" step="1" data-finish-liquor-quantity="${escapeHtml(item.id)}" value="${escapeHtml(String(item.actualQuantity || item.quantity || 1))}"${saving ? " disabled" : ""}></label>` : ""}
-    <label class="weekly-plan-inline-check"><input type="checkbox" data-finish-prep-item="${escapeHtml(item.id)}" data-finish-prep-kind="${escapeHtml(kind)}" data-completed="false" aria-label="Mark ${escapeHtml(item.displayName || item.name)} ${isLiquor ? "added" : "prepped"}"${saving ? " disabled" : ""}><span>${isLiquor ? "Added" : `${formatNumber(quantity)} ${unit} prepped`}</span></label>
+    <label class="weekly-plan-inline-check"><input type="checkbox" data-finish-prep-item="${escapeHtml(item.id)}" data-finish-prep-kind="${escapeHtml(kind)}"${isLiquor ? ` data-expected-quantity="${toNumber(item.quantity)}"` : ""} data-completed="false" aria-label="Mark ${escapeHtml(item.displayName || item.name)} ${isLiquor ? "added" : "prepped"}"${saving ? " disabled" : ""}><span>${isLiquor ? "Added" : `${formatNumber(quantity)} ${unit} prepped`}</span></label>
   </div>`;
 }
 

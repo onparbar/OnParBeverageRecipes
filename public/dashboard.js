@@ -6001,6 +6001,7 @@ async function saveWeeklyPlanFinishWeek(event) {
       itemId: input.dataset.finishPrepItem,
       completed: input.checked,
       ...(input.dataset.finishPrepKind === "liquor" && input.checked ? {
+        expectedQuantity: toNumber(input.dataset.expectedQuantity),
         actualQuantity: toNumber(document.querySelector(`[data-finish-liquor-quantity="${CSS.escape(input.dataset.finishPrepItem)}"]`)?.value),
       } : {}),
     }));
@@ -6040,7 +6041,12 @@ async function saveWeeklyPlanFinishWeek(event) {
         }),
       });
       const result = await parseJsonResponse(response);
-      if (!response.ok) throw new Error(result?.error || "The prep checklist could not be saved.");
+      if (!response.ok) {
+        if (["STAFF_LIQUOR_QUANTITY_CHANGED", "STAFF_PREP_ITEM_NOT_FOUND"].includes(result?.code)) {
+          await loadDashboardStaffPrepPlan();
+        }
+        throw new Error(result?.error || "The prep checklist could not be saved.");
+      }
       dashboardStaffPrepPlan = normalizeDashboardStaffPrepPlan(result);
       if (result?.inventoryUpdate?.warning) warnings.push(result.inventoryUpdate.warning);
     }
@@ -8420,6 +8426,12 @@ function renderWeeklyPlanReadiness(readiness) {
   `;
 }
 
+function vendorOrderItemLabel(name, lineType) {
+  if (lineType === "Liquor tap bottle") return `${name} (tap refill)`;
+  if (lineType === "Liquor bottle") return `${name} (cocktail prep / cabinet)`;
+  return name;
+}
+
 function getWeeklyPlanVendorLines(plan, deferredOrders = []) {
   const deferredVendors = new Set(deferredOrders.map((item) => item.vendor));
   return groupWeeklyPlanOrdersByVendor(plan).filter((group) => !deferredVendors.has(group.vendor)).map((group) => ({
@@ -8476,7 +8488,7 @@ function renderWeeklyPlanByVendor(plan, deferredOrders = []) {
       return `
         <div class="weekly-plan-item">
           <div>
-            <strong>${escapeHtml(item.name)}</strong>
+            <strong>${escapeHtml(vendorOrderItemLabel(item.name, item.lineType))}</strong>
             ${details ? `<span>${escapeHtml(details)}</span>` : ""}
           </div>
           <b>${escapeHtml(item.quantityLabel)}</b>
@@ -8577,6 +8589,7 @@ function renderVendorOrderAdjustments(vendorScope = "") {
   const editableAdjustments = weeklyOrderTracking.adjustments.filter((item) => !placedVendors.has(item.vendor)
     && (!vendorScope || item.vendor === vendorScope));
   const savedByCatalogId = new Map(weeklyOrderTracking.adjustments.map((item) => [item.catalogId, item]));
+  const lineTypesById = new Map(weeklyOrderTracking.adjustmentCatalog.map((item) => [item.catalogId, item.lineType]));
   const vendors = [...new Set(catalog.map((item) => item.vendor))].sort((left, right) => left.localeCompare(right));
   return `
     <details class="vendor-order-adjustments" data-order-adjustment-panel data-order-adjustment-vendor="${escapeHtml(vendorScope)}">
@@ -8587,7 +8600,7 @@ function renderVendorOrderAdjustments(vendorScope = "") {
           const saved = savedByCatalogId.get(item.catalogId);
           const currentQuantity = item.currentOrderQuantity ?? saved?.quantity ?? item.currentPlanQuantity ?? 0;
           const defaultQuantity = currentQuantity;
-          const name = item.lineType === "Liquor tap bottle" ? `${item.name} (tap refill)` : item.name;
+          const name = vendorOrderItemLabel(item.name, item.lineType);
           return `<option value="${escapeHtml(item.catalogId)}" data-order-adjustment-vendor="${escapeHtml(item.vendor)}" data-order-adjustment-current-quantity="${formatNumber(currentQuantity)}" data-order-adjustment-default-quantity="${formatNumber(defaultQuantity)}" data-order-adjustment-default-reason="${escapeHtml(saved?.reason || "")}" data-order-adjustment-quantity-unit="${escapeHtml(item.quantityUnit)}">${escapeHtml(vendorScope ? name : `${item.vendor} · ${name}`)}</option>`;
         }).join("")}</select></label>
         <div class="vendor-order-adjustments__quantity-field" data-order-adjustment-quantity-field>
@@ -8602,7 +8615,7 @@ function renderVendorOrderAdjustments(vendorScope = "") {
         <label data-order-adjustment-only><span>Manager</span><input type="text" maxlength="80" autocomplete="name" data-order-adjustment-manager placeholder="Manager name"></label>
         <button class="primary-button" type="button" data-order-adjustment-save>Save changes</button>
       </div>
-      ${editableAdjustments.length ? `<div class="vendor-order-adjustments__saved">${editableAdjustments.map((item) => `<div><span><strong>${escapeHtml(item.name)}</strong> · ${item.quantity === 0 ? "Removed this week" : `${formatNumber(item.quantity)} ${escapeHtml(item.quantityUnit)}`}</span><small>${escapeHtml(item.reason)} · ${escapeHtml(item.adjustedBy)}</small><button class="mini-button" type="button" data-order-adjustment-remove="${escapeHtml(item.catalogId)}" data-order-adjustment-vendor="${escapeHtml(item.vendor)}">Undo</button></div>`).join("")}</div>` : ""}
+      ${editableAdjustments.length ? `<div class="vendor-order-adjustments__saved">${editableAdjustments.map((item) => `<div><span><strong>${escapeHtml(vendorOrderItemLabel(item.name, lineTypesById.get(item.catalogId)))}</strong> · ${item.quantity === 0 ? "Removed this week" : `${formatNumber(item.quantity)} ${escapeHtml(item.quantityUnit)}`}</span><small>${escapeHtml(item.reason)} · ${escapeHtml(item.adjustedBy)}</small><button class="mini-button" type="button" data-order-adjustment-remove="${escapeHtml(item.catalogId)}" data-order-adjustment-vendor="${escapeHtml(item.vendor)}">Undo</button></div>`).join("")}</div>` : ""}
     </details>
   `;
 }
@@ -8703,7 +8716,7 @@ function renderVendorOrderDraftWorkspace(plan, freshness, providedModel = null, 
                   const amount = line.requestedCases > 0
                     ? `${formatNumber(line.requestedCases)} case${line.requestedCases === 1 ? "" : "s"}`
                     : `${formatNumber(line.requestedUnits)} ${line.lineType === "Beer keg" ? "keg" : line.lineType === "Liquor tap bottle" ? "bottle" : "unit"}${line.requestedUnits === 1 ? "" : "s"}`;
-                  return `<div class="vendor-order-draft-line"><span class="vendor-order-draft-line__copy"><strong>${escapeHtml(line.productName || line.name)}</strong><span>${escapeHtml([amount, ...coolerNames].join(" · "))}</span></span><b>${line.extendedCost ? money(line.extendedCost) : "Price needed"}</b></div>`;
+                  return `<div class="vendor-order-draft-line"><span class="vendor-order-draft-line__copy"><strong>${escapeHtml(vendorOrderItemLabel(line.productName || line.name, line.lineType))}</strong><span>${escapeHtml([amount, ...coolerNames].join(" · "))}</span></span><b>${line.extendedCost ? money(line.extendedCost) : "Price needed"}</b></div>`;
                 }).join("")}
               </div>
               ${placed ? "</details>" : ""}

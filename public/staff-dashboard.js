@@ -115,6 +115,7 @@ let prepPlanLoaded = false;
 let orderTrackingLoaded = false;
 let tapSheetsLoaded = false;
 let staffSectionRefreshRunning = false;
+let refillRefreshRunning = false;
 const STAFF_FETCH_TIMEOUT_MS = 8000;
 
 initStaffRecipes();
@@ -386,18 +387,45 @@ if (isStaffRehearsalMode()) {
   };
 }
 
-async function fetchStaffPrepPlan() {
+// A staff device may stay on the refill list while a manager edits the order.
+async function refreshVisibleRefills() {
+  const ready = () => !document.hidden && !staffSectionRefreshRunning && !staffPrepBatchSaving
+    && !staffPrepDrafts.size && prepPlanLoaded && !isStaffRehearsalMode()
+    && sectionPanels.some(panel => panel.id === "staff-liquor-panel" && !panel.hidden)
+    && !liquorList.contains(document.activeElement)
+    && ![...liquorList.querySelectorAll('input[type="number"]')].some(input => input.value !== input.defaultValue);
+  if (refillRefreshRunning || !ready()) return;
+  refillRefreshRunning = true;
+  const prior = prepPlan;
+  try {
+    const next = await fetchStaffPrepPlan(prior);
+    if (!next.available || next === prior || prepPlan !== prior || !ready()) return;
+    if (prior.generatedAt === next.generatedAt && JSON.stringify(prior.liquorRefills) === JSON.stringify(next.liquorRefills)) {
+      prior.stateRevision = next.stateRevision;
+      return;
+    }
+    prepPlan = next;
+    renderStaffPrepPlan();
+    renderStaffOverview();
+  } finally {
+    refillRefreshRunning = false;
+  }
+}
+
+async function fetchStaffPrepPlan(prior) {
   try {
     const response = await fetchStaffResource(isStaffRehearsalMode()
       ? "/api/staff-prep-plan?rehearsal=1"
-      : "/api/staff-prep-plan", {
+      : prior?.stateRevision ? `/api/staff-prep-plan?revision=${prior.stateRevision}` : "/api/staff-prep-plan", {
       cache: "no-store",
       credentials: "same-origin",
       headers: { Accept: "application/json" },
     });
     const result = await parseJsonResponse(response);
     if (!response.ok) throw new Error(result?.error || "The weekly prep checklist is unavailable.");
+    if (prior && result?.unchanged === true) return prior;
     return {
+      stateRevision: number(result?.stateRevision),
       available: result?.available === true,
       generatedAt: clean(result?.generatedAt),
       items: Array.isArray(result?.items) ? result.items : [],
@@ -858,6 +886,13 @@ function renderStaffPrepPlan() {
   prepStatusPanel.textContent = planMessage;
   liquorStatusPanel.textContent = planMessage;
   const liquorRefills = Array.isArray(prepPlan.liquorRefills) ? prepPlan.liquorRefills : [];
+  // A quantity change can keep the same tap ID. Do not reuse an old bottle count.
+  const plannedBottles = new Map(liquorRefills.map(item => [item.id, item.quantity]));
+  for (const [id, draft] of staffPrepDrafts) {
+    if (draft.expectedQuantity !== undefined && draft.expectedQuantity !== plannedBottles.get(id)) {
+      staffPrepDrafts.delete(id);
+    }
+  }
   prepSummary.textContent = prepPlan.totalCount
     ? `${formatNumber(prepPlan.completedCount)} of ${formatNumber(prepPlan.totalCount)} prepared`
     : "No cocktails to make this week.";
@@ -1016,7 +1051,14 @@ async function saveStaffPrepBatch(event) {
       }),
     });
     const result = await parseJsonResponse(response);
-    if (!response.ok) throw new Error(result?.error || "The selected checklist updates could not be saved.");
+    if (!response.ok) {
+      if (batchKind === "liquor-refill" && ["STAFF_LIQUOR_QUANTITY_CHANGED", "STAFF_PREP_ITEM_NOT_FOUND"].includes(result?.code)) {
+        await loadStaffPrepSection();
+        liquorStatusPanel.textContent = result.error;
+        liquorStatusPanel.dataset.state = "error";
+      }
+      throw new Error(result?.error || "The selected checklist updates could not be saved.");
+    }
     prepPlan = {
       available: result.available === true,
       generatedAt: clean(result.generatedAt),
@@ -1135,6 +1177,7 @@ function createStaffPrepItem(item) {
     actualQuantityInput.value = draft?.actualQuantity !== undefined
       ? String(draft.actualQuantity)
       : String(Math.max(1, Number(item.actualQuantity ?? item.quantity) || 1));
+    actualQuantityInput.defaultValue = actualQuantityInput.value;
     actualField.append(actualLabel, actualQuantityInput);
     details.append(actualField);
   }
@@ -1157,7 +1200,7 @@ function createStaffPrepItem(item) {
       staffPrepDrafts.set(item.id, {
         itemId: item.id,
         completed: checkbox.checked,
-        ...(isLiquorRefill ? { actualQuantity } : {}),
+        ...(isLiquorRefill ? { expectedQuantity: item.quantity, actualQuantity } : {}),
       });
     } else {
       staffPrepDrafts.delete(item.id);
@@ -1493,6 +1536,8 @@ function bindStaffRecipeEvents() {
 }
 
 function bindStaffSectionEvents() {
+  document.addEventListener("visibilitychange", refreshVisibleRefills);
+  window.setInterval(refreshVisibleRefills, 30000);
   bindSmartReceivingEvents();
   sectionTabButtons.forEach((button) => {
     button.addEventListener("click", () => switchStaffSection(button.dataset.staffSectionTab));
@@ -1540,6 +1585,7 @@ function switchStaffSection(section) {
     panel.classList.toggle("is-active", selected);
     panel.hidden = !selected;
   });
+  if (nextSection === "liquor") void refreshVisibleRefills();
   document.querySelector(".staff-section-tabs")?.scrollIntoView({ block: "start", behavior: "smooth" });
 }
 
