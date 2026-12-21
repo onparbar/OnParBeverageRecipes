@@ -10,7 +10,8 @@ import { WEEKLY_ORDER_STEPS } from "./weekly-order-view.mjs";
 import { formatOperatingWeekLabel } from "./weekly-action-plan.mjs";
 import { buildWeeklyOrderInventoryRows, buildWeeklyOrderCoolerRows, weeklyOrderRowsChanged } from "./weekly-order-data.mjs";
 import { createWeeklyUsageJournal } from "./weekly-usage-journal.mjs";
-import { getSavedTapOrderProduct, getTapOrderProductName } from "./tap-order-product.mjs";
+import { getWeeklyUsageDisplayItems } from "./weekly-usage-display.mjs";
+import { getPlaceholderLiquorProduct, getSavedTapOrderProduct, getTapOrderProductName } from "./tap-order-product.mjs";
 import { mountProductDuplicator, pmbCatalogProductKind } from "./product-duplicate.mjs";
 import { validateRecipeSetup } from "./recipe-setup.mjs";
 import { completeCoolerWallCount, hasCompletedCoolerWallCount } from "./weekly-run-progress.mjs";
@@ -9316,7 +9317,7 @@ function getReplaceableTapOptions(selectedKey = "") {
   return kegWallItems
     .map((item) => {
       const key = getKegItemKey(item);
-      const label = `${item.wall} ${item.tapNumber} - ${item.brand}`;
+      const label = `${item.wall} ${item.tapNumber} - ${getKegDisplayBrand(item)}`;
       return `<option value="${escapeHtml(key)}"${key === selectedKey ? " selected" : ""}>${escapeHtml(label)}</option>`;
     })
     .join("");
@@ -9780,7 +9781,7 @@ function renderWeeklyUsage() {
   if (!weeklyUsageSummary || !weeklyUsageTable || !weeklyUsageHead) return;
 
   const searchTerm = "";
-  const visibleActiveItems = weeklyUsageItems
+  const visibleActiveItems = getWeeklyUsageDisplayItems(weeklyUsageItems, weeklyUsageArchivedItems)
     .filter((item) => !searchTerm || weeklyUsageItemMatchesSearch(item, searchTerm))
     .map((item) => ({ ...item, isArchivedSearchResult: false }));
   const visibleArchivedItems = searchTerm
@@ -9873,17 +9874,23 @@ function renderWeeklyUsage() {
       const displayUnit = displayCocktailInOunces ? "oz" : item.displayUnit;
       const getDisplayValue = (entry) => {
         if (!isUsableWeeklyUsageEntry(entry)) return null;
-        if (!displayCocktailInOunces) return entry.value;
+        if (displayUnit !== "oz") return entry.value;
         return getWeeklyUsageEntryPouredOz(item, entry, getWeeklyUsageFullOunces);
       };
-      const wallLabel = item.isArchivedSearchResult
-        ? `Historical - no longer on wall${item.replacedBy ? ` | Current tap: ${item.replacedBy}` : ""}`
-        : "";
+      const wallLabel = item.livePlaceholder
+        ? `Last assigned · PMB shows ${item.livePlaceholder}`
+        : item.isArchivedSearchResult
+          ? `Historical - no longer on wall${item.replacedBy ? ` | Current tap: ${item.replacedBy}` : ""}`
+          : "";
       const historyCells = historyHeaders
         .map((label) => {
           const match = item.history.find((entry) => entry.label === label);
           const csvFallback = match?.source === "CSV";
-          return `<td class="weekly-usage-week" title="${csvFallback ? "CSV fallback: no usable PMB reading for this product and week" : "PMB weekly reading"}">${escapeHtml(formatUsageDisplay(getDisplayValue(match), displayUnit))}${csvFallback ? '<small class="weekly-usage-source">CSV</small>' : ""}</td>`;
+          const source = csvFallback ? "CSV" : match?.productReport ? "Product" : "";
+          const title = csvFallback ? "CSV fallback: no usable PMB reading for this product and week"
+            : match?.productReport ? "PMB report matched by exact product name and PLU. The report omitted the tap number."
+              : "PMB weekly reading";
+          return `<td class="weekly-usage-week" title="${title}">${escapeHtml(formatUsageDisplay(getDisplayValue(match), displayUnit))}${source ? `<small class="weekly-usage-source">${source}</small>` : ""}</td>`;
         })
         .join("");
       const displayHistoryValues = historyHeaders
@@ -9896,7 +9903,7 @@ function renderWeeklyUsage() {
         <tr class="${rowClass}">
           <td class="weekly-usage-tap"><span>${item.tapNumber || "-"}</span></td>
           <td class="weekly-usage-product">
-            <div class="tap-product-heading"><strong>${escapeHtml(item.name)}</strong>${renderProductNewBadge(getTapNewBadge(item))}</div>
+            <div class="tap-product-heading"><strong>${escapeHtml(item.name)}</strong>${item.livePlaceholder ? "" : renderProductNewBadge(getTapNewBadge(item))}</div>
             ${wallLabel ? `<span>${escapeHtml(wallLabel)}</span>` : ""}
           </td>
           <td class="weekly-usage-average">
@@ -11249,7 +11256,7 @@ function renderKegWallBlock(wallName, items, { attentionOnly = false, hideHeader
 
 function getKegCanonicalResolution(item, liveRow = null) {
   const replacement = tapReplacementOverrides[getKegItemKey(item)];
-  const livePrice = getLiveTapPriceForKegWallItem(item, item?.brand);
+  const livePrice = getLiveTapPriceForKegWallItem(item, liveRow);
   const savedAssignment = !liveRow && !(livePrice && liveTapPricingUpdatedAt)
     ? getLastKnownPmbTapAssignment(
         item?.tapNumber,
@@ -11295,8 +11302,25 @@ function getKegCanonicalResolution(item, liveRow = null) {
   });
 }
 
+function getRetainedShotProduct(item, liveRow) {
+  const name = liveRow?.name || liveRow?.tapProduct;
+  if (!isPricingPlaceholder(name) || !isLiquorOunceTap(Number(item.tapNumber))
+    || Number(liveRow.tapNumber) !== Number(item.tapNumber)) return null;
+  const tap = { tapNumber: item.tapNumber, name, plu: liveRow.plu };
+  const saved = getSavedTapOrderProduct(tap, weeklyUsageItems, weeklyUsageArchivedItems);
+  const product = getPlaceholderLiquorProduct(tap, saved, null, weeklyUsageArchivedItems);
+  return product && !isRetiredProduct(product) ? product : null;
+}
+
 function getKegDisplayBrand(item, liveRow = getKegLiveRow(item)) {
-  return getCanonicalTapDisplayName(getKegCanonicalResolution(item, liveRow));
+  const resolved = getKegCanonicalResolution(item, liveRow);
+  // A retained shot is a refill label only. Keep PMB's live identity for device actions.
+  if (resolved.source !== "manager_override" && isPricingPlaceholder(resolved.product?.name)
+    && isLiquorOunceTap(Number(item.tapNumber))) {
+    const retained = getRetainedShotProduct(item, liveRow);
+    if (retained) return retained.name;
+  }
+  return getCanonicalTapDisplayName(resolved);
 }
 
 function renderTapChangeControls(item, liveRow, displayBrand = item.brand) {
@@ -11304,14 +11328,16 @@ function renderTapChangeControls(item, liveRow, displayBrand = item.brand) {
   const onDeck = getKegOnDeckItem(item);
   const replacement = tapReplacementOverrides[itemKey];
   const selectedValue = replacement?.sourceValue || (replacement?.comingSoonId ? `coming-soon:${replacement.comingSoonId}` : "");
-  const options = getTapReplacementProductOptions(item, replacement);
+  const isEditing = activeKegAdjustKey === itemKey;
+  const options = isEditing ? getTapReplacementProductOptions(item, replacement) : "";
   const hasOptions = /<option/.test(options);
   const selectDisabled = !hasOptions || kegConfigUpdateRunning;
   const changeDisabled = !selectedValue;
   const adjustDisabled = kegConfigUpdateRunning;
-  const currentLabel = replacement ? `${displayBrand} (current replacement)` : displayBrand;
-  const isEditing = activeKegAdjustKey === itemKey;
-  const historyMatches = clean(displayBrand || item.brand).toLowerCase() === clean(liveRow?.name || liveRow?.tapProduct).toLowerCase();
+  const liveName = clean(liveRow?.name || liveRow?.tapProduct);
+  const retained = !replacement && item.type === "Shots" && isPricingPlaceholder(liveName) && !isPricingPlaceholder(displayBrand);
+  const currentLabel = replacement ? `${displayBrand} (current replacement)` : retained ? liveName : displayBrand;
+  const historyMatches = clean(displayBrand).toLowerCase() === liveName.toLowerCase();
   const newBadge = replacement || !historyMatches ? null : getTapNewBadge({
     ...liveRow,
     tapNumber: item.tapNumber,
@@ -11319,10 +11345,11 @@ function renderTapChangeControls(item, liveRow, displayBrand = item.brand) {
   return `
     <div class="tap-product-current">
       <div class="tap-product-heading">
-        <strong class="keg-product-edit-trigger" data-keg-key="${escapeHtml(itemKey)}" role="button" tabindex="0" aria-label="Change product for ${escapeHtml(displayBrand || item.brand)}" aria-expanded="${isEditing}">${escapeHtml(displayBrand || item.brand)}</strong>
+        <strong class="keg-product-edit-trigger" data-keg-key="${escapeHtml(itemKey)}" role="button" tabindex="0" aria-label="Change product for ${escapeHtml(displayBrand)}" aria-expanded="${isEditing}">${escapeHtml(displayBrand)}</strong>
         ${renderProductNewBadge(newBadge)}
       </div>
       ${replacement ? `<span class="table-note">Current replacement</span>` : ""}
+      ${retained ? `<span class="table-note">Last assigned · PMB shows ${escapeHtml(liveName)}</span>` : ""}
     </div>
     ${onDeck ? `
       <span class="table-note table-note--accent keg-on-deck-summary">
@@ -11333,7 +11360,7 @@ function renderTapChangeControls(item, liveRow, displayBrand = item.brand) {
     ${isEditing ? `<div class="tap-change-controls">
       <button class="mini-button toggle-keg-adjust" data-keg-key="${escapeHtml(itemKey)}" type="button" aria-expanded="${isEditing}"${adjustDisabled ? " disabled" : ""}>Change product</button>
       ${isEditing ? `
-        <select class="tap-change-select" data-keg-key="${escapeHtml(itemKey)}" aria-label="Replacement product for ${escapeHtml(item.brand)}"${selectDisabled ? " disabled" : ""}>
+        <select class="tap-change-select" data-keg-key="${escapeHtml(itemKey)}" aria-label="Replacement product for ${escapeHtml(displayBrand)}"${selectDisabled ? " disabled" : ""}>
           <option value="">${hasOptions ? `Current: ${escapeHtml(currentLabel)}` : "No beverages loaded"}</option>
           ${options}
         </select>
@@ -11366,7 +11393,7 @@ function getMappedIngredientUnitCost(name) {
 }
 
 function getKegWallPricing(item, displayBrand = item?.brand) {
-  const livePrice = getLiveTapPriceForKegWallItem(item, displayBrand);
+  const livePrice = getLiveTapPriceForKegWallItem(item);
   const portions = getLiveTapPortions(livePrice);
   const itemType = normalizeTitle(item?.type);
   const replacement = tapReplacementOverrides[getKegItemKey(item)];
@@ -11440,6 +11467,7 @@ function getWeeklyUsageForKegItem(item, displayBrand = item?.brand) {
   const liveRow = getKegLiveRow(item);
   // Pricing can supply an older display name while the physical tap is Coming Soon.
   const currentName = liveRow?.name || liveRow?.tapProduct || displayBrand;
+  if (item.type === "Shots" && isPricingPlaceholder(currentName)) return getRetainedShotProduct(item, liveRow);
   const tapMatch = getSavedTapOrderProduct({
     ...item, name: currentName, plu: liveRow?.plu ?? item?.plu,
   }, weeklyUsageItems, weeklyUsageArchivedItems);
@@ -11456,27 +11484,16 @@ function getWeeklyUsageForKegItem(item, displayBrand = item?.brand) {
   });
 }
 
-function getLiveTapPriceForKegWallItem(item, displayBrand = item?.brand) {
-  if (!item) return null;
+function getLiveTapPriceForKegWallItem(item, liveRow = item && getKegLiveRow(item)) {
+  if (!item || isPricingPlaceholder(liveRow?.name || liveRow?.tapProduct)) return null;
   const tapNumber = toNumber(item.tapNumber);
+  if (!(tapNumber > 0)) return null;
   const wall = normalizeTitle(item.wall);
-  const exactWallMatch = liveTapPriceItems.find((livePrice) => (
-    toNumber(livePrice.tapPosition) === tapNumber
-    && normalizeTitle(livePrice.wall) === wall
-  ));
-  if (exactWallMatch) return exactWallMatch;
-
-  const exactTapMatch = liveTapPriceItems.find((livePrice) => (
-    toNumber(livePrice.tapPosition) === tapNumber
-    && !clean(livePrice.wall)
-  ));
-  if (exactTapMatch) return exactTapMatch;
-
-  const aliases = getTapPriceAliases(displayBrand || item.brand);
-  return liveTapPriceItems.find((livePrice) => {
-    const liveAliases = getTapPriceAliases(livePrice.name);
-    return aliases.some((alias) => liveAliases.includes(alias));
-  }) || null;
+  // Pricing omits Coming Soon. A similarly named product on another wall is a different tap.
+  const matches = liveTapPriceItems.filter((price) => toNumber(price.tapPosition) === tapNumber
+    && (!liveRow?.plu || !price.plu || toNumber(price.plu) === toNumber(liveRow.plu)));
+  return matches.find((price) => normalizeTitle(price.wall) === wall)
+    || matches.find((price) => !clean(price.wall)) || null;
 }
 
 function getRecipeForKegWallItem(name, livePrice = null, fallbackNames = []) {
@@ -11576,11 +11593,17 @@ function getPmbReplacementOptions() {
   return [...byValue.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+function getWallReplacementName(item) {
+  const row = getKegLiveRow(item);
+  const name = clean(row?.name || row?.tapProduct);
+  return isPricingPlaceholder(name) ? "" : name;
+}
+
 function getWallReplacementOptions(excludeTapKey = "") {
   const byValue = new Map();
   kegWallItems.forEach((item) => {
     if (excludeTapKey && getKegItemKey(item) === excludeTapKey) return;
-    const name = clean(item.brand);
+    const name = getWallReplacementName(item);
     if (!name) return;
     const value = `wall:${getKegItemKey(item)}`;
     if (!byValue.has(value)) {
@@ -11641,12 +11664,13 @@ function getReplacementOptionDetails(value) {
   }
   if (source === "wall") {
     const item = kegWallItems.find((entry) => getKegItemKey(entry) === id);
-    if (!item) return null;
+    const name = item && getWallReplacementName(item);
+    if (!name) return null;
     return {
       source,
       id,
       item,
-      name: item.brand,
+      name,
       kind: item.type,
       plu: 0,
       chargePerOz: 0,
@@ -11660,7 +11684,7 @@ function getKegCostContext(item, displayBrand = item?.brand) {
   const comingSoonItem = replacement?.comingSoonId
     ? comingSoonItems.find((entry) => entry.id === replacement.comingSoonId)
     : null;
-  const livePrice = getLiveTapPriceForKegWallItem(item, displayBrand);
+  const livePrice = getLiveTapPriceForKegWallItem(item);
   const itemType = normalizeTitle(item?.type);
   const replacementKind = normalizeTitle(comingSoonItem?.kind === "recipe" ? "cocktail" : comingSoonItem?.kind || replacement?.newKind || "");
 
@@ -11981,8 +12005,9 @@ async function pushKegLevelAdjustment(key) {
     return;
   }
 
+  const liveName = clean(liveRow.name || liveRow.tapProduct) || `PLU ${liveRow.plu}`;
   if (!confirmDashboardAction(
-    `Push a live keg-level change for ${item.brand}?`,
+    `Push a live keg-level change for ${item.wall} ${item.tapNumber} (${liveName})?`,
     [
       `PMB target: PLU ${liveRow.plu}, device ${liveRow.deviceId}, line ${liveRow.lineNum}`,
       liveRow.fillLevelPercent == null
@@ -11995,7 +12020,7 @@ async function pushKegLevelAdjustment(key) {
   )) return;
 
   kegConfigUpdateRunning = true;
-  kegSyncMessage = `Pushing ${item.brand} level change to PMB device ${liveRow.deviceId}, line ${liveRow.lineNum}...`;
+  kegSyncMessage = `Pushing ${liveName} level change to PMB device ${liveRow.deviceId}, line ${liveRow.lineNum}...`;
   renderKegLevels();
 
   try {
@@ -12026,7 +12051,7 @@ async function pushKegLevelAdjustment(key) {
       throw new Error(`${result?.error || "PMB keg level update failed."}${detail}`);
     }
 
-    kegSyncMessage = result.message || `${item.brand} level update sent.`;
+    kegSyncMessage = result.message || `${liveName} level update sent.`;
     await runKegLevelSync();
   } catch (error) {
     kegSyncMessage = getPmbConnectionErrorMessage(
@@ -12639,7 +12664,7 @@ function buildTapReplacementTarget(details, item, replacementValue) {
   return {
     source: details.source,
     sourceValue: replacementValue,
-    name: item.brand || details.name,
+    name: details.name,
     kind: item.type || details.kind,
     productKind: normalizeTitle(item.type) === "beer" ? "beer" : "cocktail",
     pricePerOz: toNumber(details.chargePerOz),
@@ -12664,12 +12689,13 @@ async function replaceTapWithProduct(replacementValue, tapKey) {
     return;
   }
   const tapLabel = `${tap.wall} ${tap.tapNumber}`;
+  const currentBrand = clean(liveRow.name || liveRow.tapProduct) || `PLU ${liveRow.plu}`;
   const target = buildTapReplacementTarget(details, item, replacementValue);
   target.name = getWallTapProductName(target.name, tap.wall);
   if (!confirmDashboardAction(
     `Change ${tapLabel} in Pour My Beer?`,
     [
-      `Current product: ${tap.brand}`,
+      `Current product: ${currentBrand}`,
       `New product: ${target.name}`,
       `PMB target: PLU ${liveRow.plu}, device ${liveRow.deviceId}, line ${liveRow.lineNum}`,
       target.plu ? `Existing PMB PLU: ${target.plu}` : "A new or matching PMB product may be used.",
@@ -12679,7 +12705,7 @@ async function replaceTapWithProduct(replacementValue, tapKey) {
   )) return;
 
   kegConfigUpdateRunning = true;
-  kegSyncMessage = `Changing ${tapLabel} from ${tap.brand} to ${target.name} in Pour My Beer...`;
+  kegSyncMessage = `Changing ${tapLabel} from ${currentBrand} to ${target.name} in Pour My Beer...`;
   renderKegLevels();
 
   try {
@@ -12698,7 +12724,7 @@ async function replaceTapWithProduct(replacementValue, tapKey) {
         deviceId: toNumber(liveRow.deviceId),
         lineNum: toNumber(liveRow.lineNum),
         wall: tap.wall,
-        currentBrand: tap.brand,
+        currentBrand,
         target,
         sendConfigUpdate: true,
       }),
@@ -12726,7 +12752,7 @@ async function replaceTapWithProduct(replacementValue, tapKey) {
       sourceValue: replacementValue,
       tapLabel,
       tapNumber: toNumber(tap.tapNumber),
-      oldBrand: tap.brand,
+      oldBrand: currentBrand,
       oldPlu: toNumber(liveRow.plu),
       newBrand,
       newKind: target.productKind || target.kind || details.kind,
@@ -14018,7 +14044,8 @@ function getKegNeedCalculation(item) {
   const usageItem = getWeeklyUsageForKegItem(item, displayBrand);
   const recentUsage = getSixWeekUsage(usageItem || {});
   if (isLiquorOunceTap(toNumber(item.tapNumber))) {
-    const currentOunces = getKegCurrentLevelOz(liveRow, item);
+    if (placeholder && isPricingPlaceholder(displayBrand)) return null;
+    const currentOunces = placeholder ? 0 : getKegCurrentLevelOz(liveRow, item);
     const productName = normalizeIngredientAlias(normalizeLiquorTapProductName(displayBrand));
     const ingredientId = slugify(productName);
     const inventoryItem = inventoryItems.find((candidate) => normalizeIngredientAlias(candidate.name) === productName);
@@ -14252,10 +14279,7 @@ function buildKegTemplateAssignments() {
 }
 
 function getNamedKegProduct(item) {
-  const tapMatch = kegLiveLevels.get(`tap:${toNumber(item.tapNumber)}`);
-  if (tapMatch) return tapMatch;
-  const normalized = normalizeKegProductName(item.brand);
-  return kegLiveLevels.get(normalized) || null;
+  return kegLiveLevels.get(`tap:${toNumber(item.tapNumber)}`) || null;
 }
 
 function getKegNameAliases(name) {

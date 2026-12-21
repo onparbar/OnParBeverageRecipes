@@ -46,3 +46,29 @@ export function getSavedTapOrderProduct(tap, activeItems = [], archivedItems = [
     && archived[1].name !== latest.name) return active;
   return latest;
 }
+
+// A template brand identifies a physical slot only. A selected replacement
+// must be liquor and must never inherit the old product's PLU or usage.
+export function getPlaceholderLiquorProduct(tap, saved, onDeck, archivedItems = [], now = new Date()) {
+  if (!isPricingPlaceholder(tap?.name || tap?.brand)) return null;
+  if (onDeck) {
+    if (!/^liquor$/i.test(onDeck.kind) || !String(onDeck.name || "").trim() || isPricingPlaceholder(onDeck.name)
+      || (onDeck.onHandUnit && !/^oz$/i.test(onDeck.onHandUnit))
+      || (Number(onDeck.plu) > 0 && Number(onDeck.plu) === Number(tap.plu))) return null;
+    return onDeck;
+  }
+
+  const replacedAt = Date.parse(saved?.replacedAt);
+  const plu = Number(saved?.plu);
+  if (!String(saved?.name || "").trim() || isPricingPlaceholder(saved.name) || !isPricingPlaceholder(saved.replacedBy)
+    || !Number.isFinite(replacedAt) || replacedAt > now.getTime()
+    || Number(saved.tapNumber) !== Number(tap.tapNumber) || saved.tapAssignmentUnknown
+    || !Number.isSafeInteger(plu) || plu <= 0 || plu === Number(tap.plu)
+    || !/^oz$/i.test(saved.displayUnit)
+    || (saved.type && !/^(?:shots?|liquor)$/i.test(saved.type))) return null;
+  // The shared selector rejects competing names. Identical names can still
+  // hide conflicting PLUs or bottle sizes at the same changeover.
+  if (archivedItems.some(item => item !== saved && Number(item.tapNumber) === Number(tap.tapNumber)
+    && Date.parse(item.replacedAt) >= replacedAt)) return null;
+  return saved;
+}
