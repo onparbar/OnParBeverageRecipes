@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { REQUIRED_INGREDIENT_PRICE_DEFAULTS } from "../public/ingredient-price-defaults.mjs";
 import { getCanonicalTapDisplayName, isRetiredProduct, resolveCanonicalTap } from "../public/canonical-tap-resolution.mjs";
 import { buildInventoryPosition, buildOperationalRecommendation } from "../public/operations-truth-model.mjs";
 import { isPricingPlaceholder } from "../public/pricing-placeholders.mjs";
@@ -56,6 +57,18 @@ test("Karaoke retains its own last shot and calculates a refill with zero connec
   assert.match(html, /PMB shows Coming Soon!/);
   assert.doesNotMatch(html, /Pink Whitney/i);
   assert.equal(ui.getWallReplacementName(tap), "");
+});
+
+test("before shared pricing loads, the Don Julio shot wall still uses the 1.75 L refill batch", () => {
+  const bundled = source.match(/const DEFAULT_PRICE_OVERRIDES = (\{[\s\S]*?\n\});/);
+  assert.ok(bundled);
+  const priceOverrides = vm.runInNewContext(`(${bundled[1]})`, { REQUIRED_INGREDIENT_PRICE_DEFAULTS });
+  const ui = dashboard({
+    getSixWeekUsage: () => ({ average: 5.58, sampleWeeks: 6 }), buildInventoryPosition, buildOperationalRecommendation,
+    normalizeIngredientAlias: () => "Don Julio Blanco", normalizeLiquorTapProductName: String,
+    slugify: name => name.toLowerCase().replaceAll(" ", "-"), inventoryItems: [], priceOverrides,
+  });
+  assert.equal(ui.getKegNeedCalculation(tap).orderQuantity, 2);
 });
 
 test("pricing and controller assignments cannot be borrowed by template name or stale PLU", () => {

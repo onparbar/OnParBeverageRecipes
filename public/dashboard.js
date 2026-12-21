@@ -398,9 +398,10 @@ const DEFAULT_PRICE_OVERRIDES = {
     bottlePrice: "49.82",
     updatedAt: "Default OHLQ pricing",
   },
+  // OHLQ 2722D is the 1.75 L shot-wall bottle, including before shared pricing loads.
   "don-julio-blanco": {
-    bottleOz: "25.3605",
-    bottlePrice: "47",
+    bottleOz: "59.1745",
+    bottlePrice: "94",
     updatedAt: "Default OHLQ pricing",
   },
   "grey-goose": {
