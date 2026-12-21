@@ -31,7 +31,7 @@ async function requestPrep(payload) {
   });
   const result = await response.json();
   if (!response.ok) {
-    const error = new Error(result?.error || "Cocktail prep could not be saved.");
+    const error = new Error(result?.error || "Prep could not be saved.");
     error.status = response.status;
     error.code = result?.code || "";
     throw error;
@@ -42,11 +42,12 @@ async function requestPrep(payload) {
 export function bindWeeklyPrepAdder(root, {
   documentRef = globalThis.document,
   onReturnToPlan,
+  confirmRemoval = message => globalThis.confirm(message),
   request = requestPrep,
   createRequestId = () => globalThis.crypto.randomUUID(),
   reload = () => globalThis.location.reload(),
 } = {}) {
-  bindTapPrepControls(root, documentRef, { request, createRequestId, reload });
+  bindTapPrepControls(root, documentRef, { request, createRequestId, reload, confirmRemoval });
   try {
     const message = globalThis.sessionStorage?.getItem(RETURN_MESSAGE_KEY);
     if (message) {
@@ -184,7 +185,7 @@ export function bindWeeklyPrepAdder(root, {
   syncAction();
 }
 
-function bindTapPrepControls(root, documentRef, { request, createRequestId, reload }) {
+function bindTapPrepControls(root, documentRef, { request, createRequestId, reload, confirmRemoval }) {
   const panel = root?.querySelector?.("[data-prep-tap-adder]");
   if (!panel || boundPanels.has(panel)) return;
   boundPanels.add(panel);
@@ -266,7 +267,9 @@ function bindTapPrepControls(root, documentRef, { request, createRequestId, relo
     rowStatus = null,
     expectedGeneratedAt = "",
   } = {}) {
-    if (busy) return;
+    if (busy || button?.disabled) return;
+    const refill = action === "subtract" && itemId.startsWith("liquor-refill:");
+    const expectedQuantity = Number(button?.dataset.prepQuantity);
     const tap = availableChoices().find(item => item.id === select.value);
     if (action === "add" && !tap) { status.textContent = "Choose a cocktail tap."; return; }
     const key = action + ":" + (itemId || `${tap.id}:${tap.wall || cooler.value}`);
@@ -280,8 +283,15 @@ function bindTapPrepControls(root, documentRef, { request, createRequestId, relo
       }
       status.textContent = message;
     };
+    if (refill) {
+      if (!expectedGeneratedAt || !Number.isSafeInteger(expectedQuantity) || expectedQuantity < 1) {
+        setOperationStatus("Refresh the plan before removing this refill.", true);
+        return;
+      }
+      if (button.dataset.prepConfirm && !confirmRemoval(button.dataset.prepConfirm)) return;
+    }
     setBusy(true);
-    setOperationStatus(action === "subtract" ? "Removing one planned keg..." : "Saving prep...");
+    setOperationStatus(refill ? "Removing the refill..." : action === "subtract" ? "Removing one planned keg..." : "Saving prep...");
     if (button) {
       button.setAttribute("aria-busy", "true");
       button.textContent = "Removing...";
@@ -297,14 +307,17 @@ function bindTapPrepControls(root, documentRef, { request, createRequestId, relo
           const latestGeneratedAt = String(latest?.generatedAt || "");
           if (action === "subtract" && ((expectedGeneratedAt && latestGeneratedAt !== expectedGeneratedAt)
             || (operationGeneratedAt && latestGeneratedAt !== operationGeneratedAt))) {
-            const error = new Error("The weekly plan changed. Refresh the page before removing a cocktail.");
+            const error = new Error("The weekly plan changed. Refresh the page before removing prep.");
             error.status = 409;
             error.code = "WEEKLY_PREP_GENERATION_CHANGED";
             throw error;
           }
           operationGeneratedAt ||= latestGeneratedAt;
           pending = { key, payload: { action, generatedAt: latestGeneratedAt, expectedRevision: latest.revision,
-            requestId: operationRequestId ||= createRequestId(), ...(action === "subtract" ? { itemId } : { cocktailId: tap.id, cooler: tap.wall || cooler.value, quantity: 1 }) } };
+            requestId: operationRequestId ||= createRequestId(),
+            ...(action === "subtract" ? { itemId } : { cocktailId: tap.id, cooler: tap.wall || cooler.value, quantity: 1 }),
+            ...(refill ? { expectedQuantity } : {}),
+          } };
           pendingByKey.set(key, pending);
         }
         try {
@@ -327,8 +340,9 @@ function bindTapPrepControls(root, documentRef, { request, createRequestId, relo
       setOperationStatus(action === "subtract" ? "Removed. Refreshing the plan..." : "Saved. Refreshing the plan...");
       if (button) {
         button.textContent = "Removed";
-        button.setAttribute("aria-label", "One planned keg removed");
-        button.setAttribute("title", "One planned keg removed");
+        const removed = refill ? "Refill removed from prep" : "One planned keg removed";
+        button.setAttribute("aria-label", removed);
+        button.setAttribute("title", removed);
       }
       try { globalThis.sessionStorage?.setItem(RETURN_MESSAGE_KEY, result.message); } catch { /* Optional. */ }
       succeeded = true;
@@ -344,7 +358,7 @@ function bindTapPrepControls(root, documentRef, { request, createRequestId, relo
         pending = null;
         pendingByKey.delete(key);
       }
-      const message = error?.message || "Cocktail prep could not be saved.";
+      const message = error?.message || "Prep could not be saved.";
       setOperationStatus(message, true);
     } finally {
       if (button) {

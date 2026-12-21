@@ -6267,7 +6267,7 @@ function renderWeeklyPlanLiquorRefillRows(items) {
       completionItem: saved,
       completionSaving: dashboardFinishWeekSaving,
     };
-  }));
+  }), { editable: completionAvailable && !isEmployeeDashboard });
 }
 
 function renderWeeklyPlanGroup(title, count, content, accent = "") {

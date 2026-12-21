@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireDashboardRequestIdentity } from "../../../lib/dashboard-auth.mjs";
-import { addWeeklyPrepCocktail, readWeeklyPrepChoices, recalculateHeldIngredientOrders, subtractWeeklyPrepCocktail } from "../../../lib/weekly-prep-additions.mjs";
+import { addWeeklyPrepCocktail, removeWeeklyLiquorRefill, readWeeklyPrepChoices, recalculateHeldIngredientOrders, subtractWeeklyPrepCocktail } from "../../../lib/weekly-prep-additions.mjs";
 
 export const runtime = "nodejs";
 
@@ -11,7 +11,7 @@ const respond = (body, status = 200) => NextResponse.json(body, {
 async function requireOwner(request) {
   const identity = await requireDashboardRequestIdentity(request);
   if (identity.role !== "owner") {
-    const error = new Error("A manager must add cocktails to the prep plan.");
+    const error = new Error("Only a manager can change the prep plan.");
     error.status = 403;
     throw error;
   }
@@ -36,10 +36,13 @@ export async function POST(request) {
     if (!body || typeof body !== "object" || Array.isArray(body)) return respond({ error: "The prep details are invalid." }, 400);
     if (body.action === "recalculate-held-ingredients") return respond(await recalculateHeldIngredientOrders(body, identity));
     if (body.action && !["add", "subtract"].includes(body.action)) return respond({ error: "That prep action is not supported." }, 400);
+    if (body.action === "subtract" && typeof body.itemId === "string" && body.itemId.startsWith("liquor-refill:")) {
+      return respond(await removeWeeklyLiquorRefill(body, identity));
+    }
     return respond(await (body.action === "subtract" ? subtractWeeklyPrepCocktail(body, identity) : addWeeklyPrepCocktail(body, identity)));
   } catch (error) {
     return respond({
-      error: error.message || "The cocktail prep change could not be saved.",
+      error: error.message || "The prep change could not be saved.",
       code: error.code || "WEEKLY_PREP_ADDITION_ERROR",
     }, error.status || 500);
   }

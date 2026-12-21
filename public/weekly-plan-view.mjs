@@ -111,20 +111,31 @@ export function renderWeeklyPlanLiquorTapRows(items) {
   `).join("")}</div>`;
 }
 
-export function renderWeeklyPlanLiquorRefillRows(items) {
+export function renderWeeklyPlanLiquorRefillRows(items, { editable = false } = {}) {
   if (!items.length) return '<p class="weekly-plan-empty">None this week.</p>';
-  return `<div class="weekly-plan-list">${items.map((item) => {
+  return `<div class="weekly-plan-list">${items.map((item, index) => {
     const taps = (item.tapNumbers || []).filter(Boolean);
     const tapLabel = taps.length ? `Tap${taps.length === 1 ? "" : "s"} ${taps.join(", ")}` : "Tap unavailable";
-    const completed = item.completed === true;
+    const saved = item.completionItem;
+    const completed = item.completed === true || saved?.completed === true;
     const quantity = completed ? toNumber(item.actualQuantity ?? item.quantity) : toNumber(item.quantity);
+    const canRemove = editable && !completed && saved?.id?.startsWith("liquor-refill:")
+      && Number.isSafeInteger(quantity) && quantity > 0 && quantity === Number(saved.quantity);
+    const statusId = `refill-subtract-status-${index + 1}`;
+    const description = `${item.displayName || item.name} (${tapLabel}, ${formatNumber(quantity)} bottle${quantity === 1 ? "" : "s"})`;
+    const label = `Remove the entire refill for ${description} from prep. Supplier orders stay unchanged.`;
+    const confirm = taps.length > 1 ? `Remove the entire refill for ${description}? This removes all listed taps from this refill. Supplier orders stay unchanged.` : "";
     return `
-      <div class="weekly-plan-item">
+      <div class="weekly-plan-item${canRemove ? " weekly-plan-label-item" : ""}">
         <div>
           <strong>${escapeHtml(item.displayName || item.name)}</strong>
           <span>${escapeHtml(tapLabel)}</span>
         </div>
-        ${item.completionItem ? renderInlinePrepCompletion(item.completionItem, "liquor", { saving: item.completionSaving }) : `<b>${formatNumber(quantity)} bottle${quantity === 1 ? "" : "s"} ${completed ? "added" : "to add"}</b>`}
+        ${saved ? renderInlinePrepCompletion(saved, "liquor", { saving: item.completionSaving }) : `<b>${formatNumber(quantity)} bottle${quantity === 1 ? "" : "s"} ${completed ? "added" : "to add"}</b>`}
+        ${canRemove ? `<button type="button" class="mini-button dashboard-owner-only" data-prep-subtract="${escapeHtml(saved.id)}"
+          data-prep-quantity="${quantity}"${confirm ? ` data-prep-confirm="${escapeHtml(confirm)}"` : ""}
+          aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}" aria-describedby="${statusId}"${item.completionSaving ? " disabled" : ""}>&times;</button>
+        <span class="prep-subtract-status" id="${statusId}" data-prep-subtract-status role="status" aria-live="polite"></span>` : ""}
       </div>
     `;
   }).join("")}</div>`;
