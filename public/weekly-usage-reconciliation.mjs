@@ -1,4 +1,4 @@
-import { isUsableWeeklyUsageEntry } from "./weekly-usage-evidence.mjs";
+import { isUsableWeeklyUsageEntry, mergeCsvUsageCopies } from "./weekly-usage-evidence.mjs";
 
 const clone = (value) => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const object = (value) => value && typeof value === "object" && !Array.isArray(value);
@@ -117,7 +117,17 @@ export function reconcileWeeklyUsageData(base, local, remote) {
           const map = new Map();
           for (const entry of rows || []) {
             const identity = id(entry);
-            if (!identity || map.has(identity)) { conflicts.push(`${path}:ambiguous-identity`); continue; }
+            if (!identity || map.has(identity)) {
+              const combined = history && identity && mergeCsvUsageCopies(map.get(identity), entry);
+              if (combined) {
+                map.set(identity, combined);
+                continue;
+              }
+              const issue = `${path}:ambiguous-identity`;
+              conflicts.push(issue);
+              conflictDetails.push({ path: issue, identity, first: preview(map.get(identity)), second: preview(entry) });
+              continue;
+            }
             map.set(identity, entry);
           }
           return map;

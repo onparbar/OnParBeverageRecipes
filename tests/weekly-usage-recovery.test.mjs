@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mergeRecoveredWeeklyReport } from '../lib/weekly-usage-recovery.mjs';
 import { reconcileWeeklyUsageData } from '../public/weekly-usage-reconciliation.mjs';
+import { selectWeeklyUsageHistory } from '../public/weekly-usage-evidence.mjs';
 import { buildWeeklyUsagePerformance } from '../public/weekly-usage-performance.mjs';
 import { getTapAssignmentUsageStart } from '../public/confirmed-tap-starts.mjs';
 
@@ -41,6 +42,39 @@ test('different products and weeks can merge without losing either report', () =
   assert.equal(result.ok, true);
   assert.equal(result.data.activeItems[0].history.length, 3);
   assert.equal(result.data.activeItems[0].history[1].zeroUsageVerified, true);
+});
+
+test('overlapping CSV readings count once on retry and retain the contributing filenames', () => {
+  const id = '60-lemon-drop-martini-absolut-citron-1';
+  const sourceFile = 'weekly-usage-history.csv', extra = 'weekly-usage-history-extra.csv';
+  const history = [['3/9/26 - 3/15/26', 0.22], ['2/9/26 - 2/15/26', 0.18], ['12/22/25 - 12/28/25', 0.18]]
+    .map(([label, value]) => ({ label, source: 'CSV', value, sourceFile, hasValue: true }));
+  const base = { ...state(), activeItems: [{ id, tapNumber: 60, history }], historyOverrides: { [id]: copy(history) } };
+  const local = copy(base), remote = copy(base);
+  for (const rows of [local.activeItems[0].history, local.historyOverrides[id]]) {
+    rows.push(...history.map(({ label, value }) => ({ value, label, hasValue: true, source: 'CSV', sourceFile: extra })));
+    rows.unshift(capture(latest, 185.64, { sellingPricePerOz: 0.75 }));
+  }
+  for (const rows of [remote.activeItems[0].history, remote.historyOverrides[id]]) {
+    rows.unshift(capture(latest, 185.64, { transactionCount: 32 }));
+  }
+  const result = reconcileWeeklyUsageData(base, local, remote);
+  assert.equal(result.ok, true, JSON.stringify(result.conflicts));
+  assert.deepEqual(result.data.activeItems[0].history, result.data.historyOverrides[id]);
+  const current = result.data.historyOverrides[id].find(row => row.label === latest);
+  const older = result.data.historyOverrides[id].filter(row => row.label !== latest);
+  assert.equal(current.sellingPricePerOz, 0.75);
+  assert.equal(current.transactionCount, 32);
+  assert.deepEqual(older.map(row => row.value), [0.22, 0.18, 0.18]);
+  for (const row of older) assert.deepEqual(row.sourceFiles, [extra, sourceFile]);
+  assert.equal(selectWeeklyUsageHistory(local.activeItems[0].history).length, 4);
+  assert.equal(selectWeeklyUsageHistory([...older, ...history]).length, 3);
+  assert.equal(local.activeItems[0].history.length, 7);
+  local.activeItems[0].history.at(-1).value = 0.19;
+  assert.equal(selectWeeklyUsageHistory(local.activeItems[0].history).length, 5);
+  const conflict = reconcileWeeklyUsageData(base, local, remote);
+  assert.equal(conflict.ok, false);
+  assert.equal(conflict.conflictDetails[0].identity, '12/22/25 - 12/28/25');
 });
 
 test('conflicting poured measurements remain blocked', () => {

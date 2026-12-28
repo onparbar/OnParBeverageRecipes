@@ -22,6 +22,21 @@ export function isUsableWeeklyUsageEntry(entry) {
     || (entry.reportComplete === true && entry.historicalAssignmentVerified === true);
 }
 
+// The two spreadsheet imports overlap. Within one product's history, the same
+// reading can have a different filename or JSON key order after a round trip.
+export function mergeCsvUsageCopies(left, right) {
+  if (left?.source !== "CSV" || right?.source !== "CSV"
+    || !isUsableWeeklyUsageEntry(left) || !isUsableWeeklyUsageEntry(right)) return null;
+  const reading = entry => JSON.stringify(Object.entries(entry)
+    .filter(([key]) => key !== "sourceFile" && key !== "sourceFiles")
+    .sort(([a], [b]) => a.localeCompare(b)));
+  if (reading(left) !== reading(right)) return null;
+  const files = [left, right].flatMap(row => [row.sourceFile, ...(Array.isArray(row.sourceFiles) ? row.sourceFiles : [])]);
+  const sourceFiles = [...new Set(files.filter(Boolean))].sort();
+  if (!sourceFiles.length) return left;
+  return { ...left, sourceFile: sourceFiles[0], ...(sourceFiles.length > 1 ? { sourceFiles } : {}) };
+}
+
 export function selectWeeklyUsageHistory(history) {
   const weeks = new Map();
   for (const entry of Array.isArray(history) ? history : []) {
@@ -42,6 +57,10 @@ export function selectWeeklyUsageHistory(history) {
     const selected = pmb.some(isUsableWeeklyUsageEntry) ? pmb.filter(isUsableWeeklyUsageEntry)
       : csv.some(isUsableWeeklyUsageEntry) ? csv.filter(isUsableWeeklyUsageEntry)
       : pmb.length ? pmb : csv;
+    if (selected.length > 1 && selected[0].source === "CSV") {
+      const combined = selected.reduce(mergeCsvUsageCopies);
+      if (combined) return [combined];
+    }
     // Keep disagreements available to the existing conflict checks, but never
     // count identical copies from shared state and the CSV bootstrap twice.
     return [...new Map(selected.map(e => [JSON.stringify(e), e])).values()];
