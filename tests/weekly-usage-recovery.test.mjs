@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { mergeRecoveredWeeklyReport } from '../lib/weekly-usage-recovery.mjs';
 import { reconcileWeeklyUsageData } from '../public/weekly-usage-reconciliation.mjs';
 import { buildWeeklyUsagePerformance } from '../public/weekly-usage-performance.mjs';
 import { getTapAssignmentUsageStart } from '../public/confirmed-tap-starts.mjs';
@@ -49,6 +50,84 @@ test('conflicting poured measurements remain blocked', () => {
   const result = reconcileWeeklyUsageData(base, local, remote);
   assert.equal(result.ok, false);
   assert.equal(result.data, null);
+});
+
+function restoredTap() {
+  const identity = { tapNumber: 28, plu: 12088, name: 'Cold Snap 1' };
+  const archiveId = 'pmb-report-28-12088-cold-snap-1', id = '28-cold-snap-1';
+  const base = { ...state(), activeItems: [], historyOverrides: {}, archivedItems: [{
+    ...identity, id: archiveId, archiveId, hidden: true, reportOnly: true, displayUnit: 'oz',
+    average: 198.4, history: [capture(prior, 198.4)],
+  }] };
+  const remote = mergeRecoveredWeeklyReport(base, {
+    label: latest, startDate: '2026-08-31', endDate: '2026-09-06', updatedAt: '2026-09-13T21:00:00Z',
+    items: [{ ...identity, volumeOz: 536.5, source: 'PMB', transactionCount: 42 }],
+  });
+  const history = [capture(latest, 536.5, { value: 0.27, sellingPricePerOz: 0.65 }), capture(prior, 198.4, { value: 0.1 })];
+  const local = { ...copy(base), archivedItems: [], historyOverrides: { [id]: copy(history) },
+    activeItems: [{ ...identity, id, displayUnit: 'kegs', average: 0.185, history }] };
+  return { base, local, remote };
+}
+
+test('restoring an archived tap merges identical recovered PMB ounces once in active units', () => {
+  const { base, local, remote } = restoredTap();
+  const result = reconcileWeeklyUsageData(base, local, remote);
+  assert.equal(result.ok, true, JSON.stringify(result.conflicts));
+  assert.deepEqual(result.data.archivedItems, []);
+  assert.equal(result.data.activeItems.length, 1);
+  const [tap] = result.data.activeItems;
+  assert.equal(tap.displayUnit, 'kegs');
+  assert.deepEqual(tap.history.map(row => [row.label, row.volumeOz, row.value]), [[latest, 536.5, 0.27], [prior, 198.4, 0.1]]);
+  assert.equal(tap.history[0].sellingPricePerOz, 0.65);
+  assert.equal(tap.history[0].transactionCount, 42);
+  assert.equal(tap.history[0].recoveredAt, remote.lastSyncAt);
+  assert.deepEqual(result.data.historyOverrides, { '28-cold-snap-1': tap.history });
+  assert.deepEqual(reconcileWeeklyUsageData(base, remote, local).data, result.data);
+});
+
+test('restored taps still block mismatched measurements, assignments and independent archive edits', () => {
+  for (const [reason, change] of Object.entries({
+    ounces: (tap, archive) => { archive.history[0].volumeOz = 536.51; },
+    source: (tap, archive) => { archive.history[0].source = 'CSV'; },
+    tap: tap => { tap.tapNumber = 29; },
+    plu: tap => { tap.plu++; },
+    product: tap => { tap.name = 'Cold Snap 2'; },
+    archive: (tap, archive) => { archive.replacedBy = 'Manual correction'; },
+    'lost prior week': tap => { tap.history.pop(); },
+    'duplicate week': (tap, archive) => { archive.history.unshift(copy(archive.history[0])); },
+    'different reported tap': (tap, archive) => { archive.history[0].tapNumber = 37; },
+    'unverified reading': tap => { tap.history[0].hasValue = false; },
+  })) {
+    const { base, local, remote } = restoredTap();
+    change(local.activeItems[0], remote.archivedItems[0]);
+    const result = reconcileWeeklyUsageData(base, local, remote);
+    assert.equal(result.ok, false, reason);
+    assert.equal(result.data, null, reason);
+  }
+  const { base, local, remote } = restoredTap();
+  local.activeItems.unshift({ ...copy(local.activeItems[0]), tapNumber: 29 });
+  assert.equal(reconcileWeeklyUsageData(base, local, remote).ok, false);
+});
+
+test('a returning liquor tap keeps its previous readings and precise reported ounces', () => {
+  const id = '91-don-julio-blanco-tequila-2';
+  const product = { id, name: 'Don Julio Blanco Tequila 2', plu: 115468, tapNumber: 91, displayUnit: 'oz' };
+  const previous = capture(prior, 19.09);
+  const base = { ...state(), activeItems: [], historyOverrides: {}, archivedItems: [{
+    ...product, archiveId: id, hidden: true, replacedBy: 'Coming Soon!', history: [previous], average: 19.09,
+  }] };
+  const remote = mergeRecoveredWeeklyReport(base, {
+    label: latest, startDate: '2026-08-31', endDate: '2026-09-06', updatedAt: '2026-09-13T21:00:00Z',
+    items: [{ ...product, volumeOz: 3.01, transactionCount: 2 }],
+  });
+  const history = [capture(latest, 3.01, { value: 3 }), { ...previous, value: 19.1 }];
+  const local = { ...copy(base), archivedItems: [], activeItems: [{ ...product, history }], historyOverrides: { [id]: copy(history) } };
+  const result = reconcileWeeklyUsageData(base, local, remote);
+  assert.equal(result.ok, true, JSON.stringify(result.conflicts));
+  assert.deepEqual(result.data.activeItems[0].history.map(row => row.volumeOz), [3.01, 19.09]);
+  assert.equal(result.data.historyOverrides[id][0].transactionCount, 2);
+  assert.equal(local.activeItems[0].history[0].transactionCount, undefined);
+  assert.equal(remote.archivedItems[0].history[0].value, 3.01);
 });
 
 test('duplicate archive observations merge without losing verified usage', () => {

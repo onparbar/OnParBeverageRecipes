@@ -35,9 +35,53 @@ function mergeCapture(left, right) {
   return clone(result);
 }
 
+// A browser can move a product back to the wall while server recovery appends
+// the same PMB week to its old archive ID. Only follow the move if the archive
+// has no other edits and the active product already carries the measurements.
+function restoredProduct(base, archived, moved) {
+  if (!base?.hidden || !Array.isArray(base.history) || !Array.isArray(archived?.history)
+    || !(base.tapNumber > 0 && base.plu > 0 && base.name)) return null;
+  const prior = new Set(base.history.map(entry => entry.label));
+  const history = archived.history.filter(entry => prior.has(entry.label));
+  const added = archived.history.filter(entry => !prior.has(entry.label));
+  if (!added.length || new Set(archived.history.map(row => row.label)).size !== archived.history.length
+    || !equal({ ...archived, history, average: base.average }, base)) return null;
+  const sameProduct = item => !item.hidden && item.tapNumber === base.tapNumber
+    && item.plu === base.plu && item.name === base.name;
+  const matches = (moved.activeItems || []).filter(sameProduct);
+  if (matches.length !== 1 || !matches[0].id) return null;
+  return { id: matches[0].id, sameProduct, history, added };
+}
+
+function applyRestoredReadings(data, { id, sameProduct, history: prior, added }) {
+  const items = (data?.activeItems || []).filter(item => item.id === id);
+  const [active] = items;
+  if (items.length !== 1 || !sameProduct(active) || !Array.isArray(active.history)) return false;
+  if (!prior.every(old => active.history.some(row => sameMeasurement(old, row)
+    && (!isUsableWeeklyUsageEntry(old) || isUsableWeeklyUsageEntry(row))))) return false;
+  const histories = [active.history];
+  if (Object.hasOwn(data.historyOverrides || {}, id)) histories.push(data.historyOverrides[id]);
+  for (const entry of added) {
+    if (entry.source !== "PMB" || !entry.label || !(number(entry.volumeOz) > 0)
+      || !isUsableWeeklyUsageEntry(entry) || !sameProduct(entry)) return false;
+    for (const history of histories) {
+      if (!Array.isArray(history)) return false;
+      const matches = history.filter(row => row.label === entry.label);
+      if (matches.length !== 1 || !sameMeasurement(matches[0], entry) || !isUsableWeeklyUsageEntry(matches[0])) return false;
+      // The archive may be in ounces while the wall displays keg equivalents.
+      const row = matches[0];
+      const merged = mergeCapture(entry, row);
+      merged.value = row.value;
+      history[history.indexOf(row)] = merged;
+    }
+  }
+  return true;
+}
+
 export function reconcileWeeklyUsageData(base, local, remote) {
   const conflicts = [];
   const conflictDetails = [];
+  const restorations = [];
   const preview = (value) => Array.isArray(value) ? { records: value.length }
     : object(value) ? { fields: Object.keys(value).slice(0, 12) } : value ?? null;
   if (![base, local, remote].every(object)) return { ok: false, data: null, conflicts: ["missing-baseline"], conflictDetails: [{ path: "missing-baseline", base: Boolean(base), local: Boolean(local), shared: Boolean(remote) }] };
@@ -47,6 +91,13 @@ export function reconcileWeeklyUsageData(base, local, remote) {
     if (equal(l, r)) return clone(l);
     if (equal(l, b)) return clone(r);
     if (equal(r, b)) return clone(l);
+    if (key === "item" && path.startsWith("archivedItems.") && (l === undefined || r === undefined)) {
+      const restored = restoredProduct(b, l ?? r, l === undefined ? local : remote);
+      if (restored) {
+        restorations.push({ ...restored, path });
+        return undefined;
+      }
+    }
     if (key === "lastSyncAt" && [l, r].every((value) => Number.isFinite(Date.parse(value)))) {
       return Date.parse(l) > Date.parse(r) ? l : r;
     }
@@ -98,6 +149,9 @@ export function reconcileWeeklyUsageData(base, local, remote) {
   }
 
   const data = merge(base, local, remote, "");
+  for (const restored of restorations) {
+    if (!applyRestoredReadings(data, restored)) conflicts.push(restored.path);
+  }
   // Two simultaneous assignments cannot both become the current product on a tap.
   const taps = new Set();
   for (const item of data?.activeItems || []) {
