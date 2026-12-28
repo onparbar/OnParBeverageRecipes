@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { withSavedBeerCatalog } from "../lib/weekly-beer-adjustment-catalog.mjs";
+import { buildSavedBeerCatalog, withSavedBeerCatalog } from "../lib/weekly-beer-adjustment-catalog.mjs";
 import { applyWeeklyOrderTrackingUpdate, buildWeeklyOrderTracking } from "../lib/weekly-order-tracking.mjs";
 import { createWeeklyPlanSnapshot } from "../public/weekly-action-plan.mjs";
 
@@ -38,4 +38,40 @@ test("a locked week offers off-plan beers from its own counts and receives a man
   [["Christmas Ale", 1, [[28, 1]]], ["Pabst Blue Ribbon", 1, [[24, 1]]], ["Triple Jam Cider", 1, [[44, 1]]]]);
   assert.deepEqual(original.weeklyPlanSnapshot.plan.orders.beerKegs, []);
   assert.equal(await withSavedBeerCatalog(save), save);
+});
+
+test("an off-plan Cold Snap keg uses its BEES code even when Provi has no price match", () => {
+  const generatedAt = "2026-12-28T20:56:13.142Z";
+  const now = () => new Date(generatedAt);
+  const tap = { key: "main-28-summer-ale-1", name: "Cold Snap 1", wall: "Main", tapNumber: 28 };
+  const vendorMapping = { vendor: "Heidelberg", productName: "Samuel Adams Cold Snap",
+    orderingSystem: "BEES", orderingSku: "048188-C", orderingStatus: "confirmed",
+    requireExactMatch: true, preferredSku: "", matchStatus: "pending" };
+  const catalog = (mapping) => buildSavedBeerCatalog([tap], {
+    "cold-snap": { kegPrice: "182", kegOz: "1984", vendorMapping: mapping },
+  });
+  const savedBeerCatalog = catalog(vendorMapping);
+  const recommendations = { generatedAt, items: [], weeklyPlanSnapshot: {
+    ...createWeeklyPlanSnapshot({ generatedAt }), savedBeerCatalog,
+  } };
+  const before = buildWeeklyOrderTracking(recommendations, now());
+  const choice = before.adjustmentCatalog.find(item => item.name === "Cold Snap");
+  assert.equal(before.itemCount, 0);
+  assert.equal(choice?.orderable, true);
+  assert.equal(choice.currentOrderQuantity, 0);
+  assert.equal(choice.vendor, "Heidelberg");
+  assert.equal(choice.vendorSku, "048188-C");
+  assert.equal(choice.unitCost, 182);
+  const adjusted = applyWeeklyOrderTrackingUpdate(recommendations, {
+    action: "set-order-adjustments", generatedAt, adjustedBy: "Manager",
+    adjustments: [{ catalogId: choice.catalogId, vendor: choice.vendor, quantity: 1,
+      expectedQuantity: 0, reason: "Seasonal keg" }],
+  }, { role: "owner", now });
+  const [line] = buildWeeklyOrderTracking(adjusted, now()).vendors.flatMap(vendor => vendor.items);
+  assert.equal(line.name, "Cold Snap");
+  assert.deepEqual(line.kegDestinations.map(d => [d.tapNumber, d.quantity]), [[28, 1]]);
+
+  const matched = { ...vendorMapping, preferredSku: "PROVI-ONLY", matchStatus: "matched" };
+  assert.equal(catalog(matched)[0].vendorSku, "048188-C");
+  assert.deepEqual(catalog({ ...matched, orderingSku: "", orderingStatus: "needs-confirmation" }), []);
 });
