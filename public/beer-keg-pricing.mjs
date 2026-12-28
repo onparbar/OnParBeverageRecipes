@@ -51,6 +51,28 @@ export function getKnownBeerKegSizeOz(value) {
   return KNOWN_BEER_KEG_SIZES_OZ[getKnownBeerKegKey(value)] || 0;
 }
 
+// Provi's price match and the confirmed BEES ordering code are independent.
+// Use the ordered product, never the tap key, which can name a previous beer.
+export function getConfirmedBeesKegSku(name, prices, vendorProductName = "") {
+  const productKey = value => getKnownBeerKegKey(value) || slugify(value);
+  const key = productKey(name);
+  const saved = prices?.[key];
+  const mapping = saved?.vendorMapping;
+  if (!key || mapping?.vendor !== "Heidelberg" || mapping.kind !== "keg" || mapping.requireExactMatch !== true
+    || mapping.orderingSystem !== "BEES" || mapping.orderingStatus !== "confirmed"
+    || typeof mapping.orderingSku !== "string" || mapping.orderingSku.trim().length > 120
+    || Number(mapping.packSize) !== 1 || productKey(mapping.displayName || mapping.productName) !== key) return "";
+  if (vendorProductName && productKey(vendorProductName) !== key
+    && productKey(vendorProductName) !== productKey(mapping.productName)) return "";
+  const ounces = Number(saved.kegOz);
+  const knownSize = getKnownBeerKegSizeOz(key);
+  if (!Number.isFinite(ounces) || ounces <= 0 || Number(mapping.bottleOz) !== ounces || (knownSize && ounces !== knownSize)) return "";
+  // Pricing keys drop "1/2 bbl", but an explicit size must still agree for ordering.
+  if (ounces !== 15.5 * OUNCES_PER_GALLON && [name, vendorProductName, mapping.displayName, mapping.productName]
+    .some(value => /\b1\/2\s*bbl\b/i.test(value))) return "";
+  return clean(mapping.orderingSku);
+}
+
 export function isBeerTapPosition(item) {
   const tapNumber = Number(item?.tapNumber ?? item?.tapPosition);
   const wall = clean(item?.wall).toLowerCase();

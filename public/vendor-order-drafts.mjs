@@ -402,7 +402,10 @@ function buildDraftLine(item, vendor, sourceDate) {
   const warnings = [];
 
   if (!internalId) blockers.push(issue("INTERNAL_ID_REQUIRED", "Internal product identity is missing."));
-  if (vendor !== "Bonbright" && !vendorSku) blockers.push(issue("VENDOR_SKU_REQUIRED", "Vendor SKU is missing."));
+  if (vendor !== "Bonbright" && !vendorSku) {
+    const label = clean(item.name) || productName || internalId;
+    blockers.push(issue("VENDOR_SKU_REQUIRED", label ? `Vendor SKU is missing for ${label}.` : "Vendor SKU is missing."));
+  }
   if (!productName) blockers.push(issue("PRODUCT_NAME_REQUIRED", "Vendor product name is missing."));
   if (RETIRED_PRODUCT_PATTERN.test(`${productName} ${item.name || ""}`)) {
     blockers.push(issue("RETIRED_PRODUCT", "Retired products cannot be included in an order draft."));
