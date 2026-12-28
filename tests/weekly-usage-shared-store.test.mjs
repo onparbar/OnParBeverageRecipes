@@ -140,6 +140,67 @@ test("a successful report replacement returns full state with one metadata-only 
   assert.deepEqual(state.data, data);
 });
 
+test("only identical active histories are stored once, without changing the caller or the returned report", async () => {
+  const fetchImpl = createSupabaseFetch(makeRow());
+  const store = createSharedWeeklyUsageStore({ env: makeEnvironment(), fetchImpl });
+  const history = [{ label: "12/21/26 - 12/27/26", source: "PMB", value: 0, zeroUsageVerified: true }];
+  const data = {
+    ...createEmptyWeeklyUsageData(),
+    activeItems: ["same", "different", "missing", "ambiguous", "ambiguous"].map(id => ({ id, history })),
+    archivedItems: [{ id: "archived", hidden: true, history }],
+    historyOverrides: {
+      same: structuredClone(history),
+      different: [{ ...history[0], zeroUsageVerified: false }],
+      ambiguous: history,
+      archived: history,
+    },
+  };
+  const original = structuredClone(data);
+  const saved = await store.initialize({ expectedRevision: 0, data });
+  const stored = fetchImpl.getRow().data;
+  assert.deepEqual(data, original);
+  assert.deepEqual(saved.data, original);
+  assert.deepEqual(stored.activeItems[0].history, history);
+  assert.deepEqual(Object.keys(stored.historyOverrides), ["different", "ambiguous", "archived"]);
+  assert.deepEqual(stored.archivedItems, original.archivedItems);
+  const read = await store.read();
+  assert.deepEqual(read.data, original);
+  read.data.historyOverrides.same[0].value = 3;
+  assert.equal(read.data.activeItems[0].history[0].value, 0);
+  await store.replace({ expectedRevision: 1, data: read.data });
+  assert.deepEqual((await store.read()).data, read.data);
+  assert.equal(fetchImpl.getRow().data.historyOverrides.same[0].value, 3);
+});
+
+test("legacy rows load intact and an older writer's explicit override takes precedence over a storage flag", async () => {
+  const data = createEmptyWeeklyUsageData();
+  data.activeItems = [{ id: "tap", history: [{ value: 42 }] }];
+  data.historyOverrides.tap = [{ value: 18 }];
+  const legacy = makeRow({ initialized: true, revision: 7, data });
+  const fetchImpl = createSupabaseFetch(legacy);
+  const store = createSharedWeeklyUsageStore({ env: makeEnvironment(), fetchImpl });
+  assert.deepEqual((await store.read()).data, data);
+  data.activeItems[0].historyIsOverride = true;
+  await assert.rejects(store.replace({ expectedRevision: 7, data }),
+    error => assertStoreError(error, "INVALID_WEEKLY_USAGE_STATE", 400));
+  assert.deepEqual(fetchImpl.calls.map(call => call.method), ["GET"]);
+  const olderWriter = createSharedWeeklyUsageStore({ env: makeEnvironment(), fetchImpl: createSupabaseFetch(legacy) });
+  assert.deepEqual((await olderWriter.read()).data, (await store.read()).data);
+  delete data.activeItems[0].history;
+  const invalid = createSharedWeeklyUsageStore({ env: makeEnvironment(), fetchImpl: createSupabaseFetch(legacy) });
+  await assert.rejects(invalid.read(), error => assertStoreError(error, "WEEKLY_USAGE_STATE_INVALID_RESPONSE", 503));
+});
+
+test("unique history over the UTF-8 storage limit fails before writing, without dropping older weeks", async () => {
+  const fetchImpl = createSupabaseFetch(makeRow({ initialized: true, revision: 2 }));
+  const store = createSharedWeeklyUsageStore({ env: makeEnvironment(), fetchImpl });
+  const data = createEmptyWeeklyUsageData();
+  data.archivedItems = [{ id: "old", history: [{ evidence: "é".repeat(2_000_000) }] }];
+  await assert.rejects(store.replace({ expectedRevision: 2, data }),
+    error => assertStoreError(error, "WEEKLY_USAGE_STATE_TOO_LARGE", 413));
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
 test("rejects updates before initialization and stale whole-report saves", async () => {
   const fetchImpl = createSupabaseFetch(makeRow());
   const store = createSharedWeeklyUsageStore({ env: makeEnvironment(), fetchImpl });

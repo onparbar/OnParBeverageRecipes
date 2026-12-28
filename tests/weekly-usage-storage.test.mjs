@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
+import { createSharedWeeklyUsageStore } from "../lib/weekly-usage-shared-store.mjs";
+import { getRecoverableUsageWeek } from "../lib/weekly-usage-recovery.mjs";
 import { createOperationalOutboxEntry, normalizeOperationalOutboxEntry, markOperationalOutboxFailure, rebaseOperationalOutboxAfterOwnCommit } from "../public/operational-outbox.mjs";
 import { reconcileWeeklyUsageData } from "../public/weekly-usage-reconciliation.mjs";
 import { buildThirtySecondBriefing } from "../public/thirty-second-briefing.mjs";
@@ -74,6 +76,54 @@ test("offline edits remain recoverable and retry clears the pending record only 
   assert.equal(saved.size, 0);
   assert.equal(ctx.weeklyUsageSharedPendingWrites, 0);
 });
+
+test("Monday retries a pending report over 4 MB and reads back all verified usage", async () => {
+  const { ctx, saved } = setup();
+  const { data } = ctx.weeklyUsageSharedOutbox.payload;
+  const weeks = Array.from({ length: 52 }, (_, i) => getRecoverableUsageWeek(new Date(Date.UTC(2026, 11, 28 - 7 * i, 18))));
+  for (let tapNumber = 1; tapNumber <= 102; tapNumber++) {
+    const id = `tap${tapNumber}`;
+    const history = weeks.map(({ label, startDate, endDate }) => ({
+      label, source: "PMB", value: 0, volumeOz: 0, hasValue: true, reportComplete: true,
+      historicalAssignmentVerified: true, zeroUsageVerified: true,
+      zeroUsageEvidence: { source: "supabase-assignment-history", tapNumber, startDate, endDate, reportDigest: "a".repeat(64) },
+      sellingPricePerOz: 0.65, priceCapturedAt: `${endDate}T23:59:59Z`,
+    }));
+    data.activeItems.push({ id, tapNumber, history });
+    data.historyOverrides[id] = history;
+  }
+  assert.ok(Buffer.byteLength(JSON.stringify(data)) > 4_000_000);
+  ctx.requestSharedWeeklyUsage = async () => { throw new Error("Shared Weekly Usage cannot exceed 4000000 bytes."); };
+  assert.equal(await ctx.queueSharedWeeklyUsageSave(), false);
+  assert.ok(saved.has("a"));
+  ctx.weeklyUsageSharedOutbox = saved.get("a");
+
+  const row = { id: "weekly-usage", initialized: true, revision: 1 };
+  const store = createSharedWeeklyUsageStore({
+    env: { SUPABASE_URL: "https://example.invalid", SUPABASE_SECRET_KEY: "test" },
+    async fetchImpl(url, { method, body }) {
+      if (method === "PATCH") Object.assign(row, JSON.parse(body));
+      const fields = url.searchParams.get("select").split(",");
+      return Response.json([Object.fromEntries(fields.map(key => [key, row[key]]))]);
+    },
+  });
+  let readback;
+  Object.assign(ctx, {
+    clearTimeout, mondayWeeklyUsageSavePromise: null, SHARED_HISTORY_REQUEST_TIMEOUT_MS: 60_000,
+    async requestOperationalSharedJson(_path, { body }) {
+      if (!body) readback = await store.read();
+      return { response: { ok: true }, result: body ? await store.replace(JSON.parse(body)) : readback };
+    },
+  });
+  vm.runInContext(["requestSharedWeeklyUsage", "flushPendingSharedWeeklyUsageSave", "drainPendingSharedWeeklyUsageSave",
+    "flushPendingSharedWeeklyUsageSaveAttempt", "refreshSharedWeeklyUsageBeforeMondaySnapshot"].map(fn).join("\n"), ctx);
+  assert.equal(await ctx.refreshSharedWeeklyUsageBeforeMondaySnapshot(), true, ctx.weeklyUsageSharedSaveError);
+  assert.equal(readback.revision, 2);
+  assert.deepEqual(readback.data, data);
+  assert.equal(ctx.weeklyUsageSharedOutbox, null);
+  assert.equal(saved.size, 0);
+});
+
 test("a lost response to an accepted save is acknowledged by readback without losing the edit", async () => {
   const { ctx, remote } = setup();
   const request = ctx.requestSharedWeeklyUsage;
